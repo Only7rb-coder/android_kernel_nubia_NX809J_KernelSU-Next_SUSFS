@@ -159,7 +159,7 @@ jobs:
             --variant "${{ matrix.variant }}" \
             --brand "${{ inputs.brand_name || '' }}" \
             --keep-kmi true \
-            --build-boot-img "${{ inputs.build_boot_img != false && 'true' || 'false' }}" \
+            --build-boot-img "${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}" \
             --work-dir "${{ github.workspace }}/work" \
             --out-dir "${{ github.workspace }}/dist/${{ matrix.variant }}"
 
@@ -238,7 +238,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-files
           find release-artifacts -type f \( -name '*.zip' -o -name '*.img' -o -name 'Image_*.gz' \) -exec cp {} release-files/ \;
-          find release-artifacts -type f -name 'abi-gate.txt' -exec head -n 30 {} \; > /tmp/abi_summary.txt || true
+          find release-artifacts -type f -name 'abi-gate.txt' -exec cp {} release-files/abi-gate.txt \; || true
 
           # Build combined SHA256SUMS.txt
           (
@@ -286,11 +286,14 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ needs.plan.outputs.release_tag }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-files/* --clobber
-            gh release edit "$TAG" --title "${{ steps.prep.outputs.title }}" --notes-file release-notes.md
+          REPO="${{ github.repository }}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --title "${{ steps.prep.outputs.title }}" --notes-file release-notes.md
           else
             gh release create "$TAG" release-files/* \
+              --repo "$REPO" \
+              --target "${{ github.sha }}" \
               --title "${{ steps.prep.outputs.title }}" \
               --notes-file release-notes.md
           fi
