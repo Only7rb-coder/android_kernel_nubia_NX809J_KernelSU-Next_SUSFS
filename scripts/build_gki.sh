@@ -256,6 +256,8 @@ if [ "$SPOOF_CONFIG_GZ" = "true" ]; then
   if [ -s "$STOCK_TMP" ] && grep -q "Kernel Configuration" "$STOCK_TMP"; then
     mkdir -p "$COMMON/arch/arm64/configs"
     cp "$STOCK_TMP" "$COMMON/arch/arm64/configs/stock_defconfig"
+    # Keep the header comment version aligned with the built 6.12.x sublevel
+    sed -i "s|^# Linux/arm64 [0-9]\+\.[0-9]\+\.[0-9]\+ Kernel Configuration|# Linux/arm64 ${KERNEL_FULL_VER} Kernel Configuration|" "$COMMON/arch/arm64/configs/stock_defconfig"
     if grep -qF '$(obj)/config_data: $(KCONFIG_CONFIG) FORCE' "$COMMON/kernel/Makefile"; then
       sed -i 's|$(obj)/config_data: $(KCONFIG_CONFIG) FORCE|$(obj)/config_data: arch/arm64/configs/stock_defconfig FORCE|' "$COMMON/kernel/Makefile"
       echo "[+] Patched kernel/Makefile: /proc/config.gz will serve clean stock config"

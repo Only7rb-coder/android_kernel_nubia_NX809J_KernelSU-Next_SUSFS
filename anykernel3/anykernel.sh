@@ -17,7 +17,10 @@ device.name2=canoe
 device.name3=qwjujube
 device.name4=REDMAGIC 11 Pro
 device.name5=nx809j
-supported.versions=16
+# Leave supported.versions empty: update-binary reads /system/build.prop which is
+# often unmounted in TWRP/OrangeFox on Android 16 dynamic-partition devices.
+# Compatibility is enforced below via /proc/version (GKI 6.12.x).
+supported.versions=
 supported.patchlevels=
 supported.vendorpatchlevels=
 keycheck.timeout=10
@@ -48,10 +51,10 @@ ui_print " "
 ui_print "  Device   : ${dev_model:-unknown} (${dev_name:-unknown} / ${dev_platform:-unknown})"
 ui_print "  Running  : ${running_kver:-unknown}"
 
-if [ -f "$home/build_info.txt" ]; then
+if [ -f "$AKHOME/build_info.txt" ]; then
   while IFS= read -r line; do
     ui_print "  $line"
-  done < "$home/build_info.txt"
+  done < "$AKHOME/build_info.txt"
 fi
 
 # Enforce GKI 6.12 compatibility (prevents accidental flash on non-6.12 devices)
@@ -63,6 +66,14 @@ case "$kver_short" in
     abort "  ERROR: Running kernel ($kver_short) is not GKI 6.12.x! Aborting to prevent bootloop."
     ;;
 esac
+
+# Check KMI generation parity (e.g. android16-5 vs android16-7)
+running_kmi="$(printf '%s' "$running_kver" | sed -n 's/.*-\(android16-[0-9][0-9]*\).*/\1/p')"
+target_kmi="$(grep -ao 'Linux version 6\.12\.[0-9]*-android16-[0-9]*' "$AKHOME/Image" 2>/dev/null | head -n1 | sed -n 's/.*-\(android16-[0-9][0-9]*\).*/\1/p' || true)"
+if [ -n "$running_kmi" ] && [ -n "$target_kmi" ] && [ "$running_kmi" != "$target_kmi" ]; then
+  ui_print "  WARNING  : Running KMI ($running_kmi) != Image KMI ($target_kmi)!"
+  ui_print "             Stock vendor .ko modules require matching KMI generation."
+fi
 
 # Warn (non-fatal) if flashed outside NX809J / SM8850 (canoe / qwjujube)
 case "${dev_name}:${dev_platform}:${dev_model}" in
