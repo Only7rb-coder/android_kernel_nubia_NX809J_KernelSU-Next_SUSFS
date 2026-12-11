@@ -1,0 +1,13 @@
+# Nubia RedMagic 11 Pro (NX809J / SM8850) — Android 16 GKI 6.12 Base Fragment
+#
+# Strict KMI / ABI discipline:
+#   - Every option below is verified zero-CRC-drift against android/abi_gki_aarch64.stg.
+#   - Do NOT enable CONFIG_FANOTIFY (expands struct user_namespace & fsnotify_group -> breaks KMI)
+#     or CONFIG_NTSYNC / CONFIG_CFS_BANDWIDTH hacks that alter exported struct layouts.
+#   - OverlayFS + TMPFS xattr/POSIX ACL support KernelSU-Next Magic Mount and OverlayFS modules cleanly.
+
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y

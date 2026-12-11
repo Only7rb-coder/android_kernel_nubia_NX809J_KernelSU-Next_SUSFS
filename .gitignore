@@ -1,0 +1,22 @@
+# Local build workspace & outputs
+/work/
+/out/
+/dist/
+/kernel/
+/susfs4ksu/
+/clang-*/
+/AnyKernel3-out/
+*.zip
+*.img
+*.img.gz
+Image
+Image.gz
+*.rej
+*.orig
+*.log
+SHA256SUMS.txt
+built.config
+build-reports/
+__pycache__/
+*.pyc
+.DS_Store

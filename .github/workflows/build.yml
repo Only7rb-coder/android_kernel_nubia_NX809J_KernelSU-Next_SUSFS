@@ -1,0 +1,296 @@
+name: Build NX809J GKI 6.12 Kernel (KernelSU-Next + SUSFS)
+
+permissions:
+  contents: write
+  actions: read
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      os_patch_level:
+        description: "Android 16 6.12 GKI target (2025-06 = stock 6.12.23 baseline)"
+        type: choice
+        options:
+          - "2025-06"
+          - "2025-07"
+          - "2025-09"
+          - "2025-12"
+          - "2026-03"
+          - "2026-06"
+          - "2026-09"
+          - "2026-12"
+          - "lts"
+        default: "2025-06"
+      variant:
+        description: "Kernel variant(s) to build"
+        type: choice
+        options:
+          - "ksun-susfs"
+          - "vanilla"
+          - "both"
+        default: "ksun-susfs"
+      brand_name:
+        description: "Optional kernel branding suffix (empty = stock KMI version string)"
+        type: string
+        default: ""
+      build_boot_img:
+        description: "Also generate AVB v4 boot.img alongside AnyKernel3 ZIP and Image.gz"
+        type: boolean
+        default: true
+      create_release:
+        description: "Publish artifacts as a GitHub Release"
+        type: boolean
+        default: true
+      release_tag:
+        description: "Custom release tag (empty = auto-generated)"
+        type: string
+        default: ""
+
+concurrency:
+  group: nx809j-gki-${{ github.ref }}-${{ inputs.os_patch_level || '2025-06' }}-${{ inputs.variant || 'ksun-susfs' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      os_patch_level: ${{ steps.plan.outputs.os_patch_level }}
+      variants: ${{ steps.plan.outputs.variants }}
+      should_release: ${{ steps.plan.outputs.should_release }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH_LEVEL="${{ inputs.os_patch_level || '2025-06' }}"
+          VARIANT_IN="${{ inputs.variant || 'ksun-susfs' }}"
+
+          if [ "$VARIANT_IN" = "both" ]; then
+            VARIANTS='["ksun-susfs","vanilla"]'
+          else
+            VARIANTS="[\"${VARIANT_IN}\"]"
+          fi
+
+          SHOULD_RELEASE="false"
+          RELEASE_TAG="${{ inputs.release_tag }}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            SHOULD_RELEASE="true"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.create_release }}" = "true" ]; then
+            SHOULD_RELEASE="true"
+          fi
+
+          if [ "$SHOULD_RELEASE" = "true" ] && [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="nx809j-6.12-${PATCH_LEVEL}-$(date -u +%Y%m%d-%H%M)"
+          fi
+
+          echo "os_patch_level=${PATCH_LEVEL}" >> "$GITHUB_OUTPUT"
+          echo "variants=${VARIANTS}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build android16-6.12 (${{ needs.plan.outputs.os_patch_level }} / ${{ matrix.variant }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.plan.outputs.variants) }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Free Runner Disk Space
+        uses: endersonmenezes/free-disk-space@v4
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          testing: false
+
+      - name: Configure 16 GB Swap (for ThinLTO Link)
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 16
+
+      - name: Install Host Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison build-essential ccache curl flex git jq libelf-dev libssl-dev lz4 perl python3 zip
+
+      - name: Restore Bazel / Kleaf Disk & Repository Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.cache/bazel-disk
+            /home/runner/.cache/bazel-repo
+          key: kleaf-6.12-${{ needs.plan.outputs.os_patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/*.fragment', 'patches/*.py') }}
+          restore-keys: |
+            kleaf-6.12-${{ needs.plan.outputs.os_patch_level }}-${{ matrix.variant }}-
+            kleaf-6.12-${{ needs.plan.outputs.os_patch_level }}-
+
+      - name: Build, Verify ABI Gate, and Package AnyKernel3
+        id: build
+        shell: bash
+        env:
+          BAZEL_DISK_CACHE: /home/runner/.cache/bazel-disk
+          BAZEL_REPO_CACHE: /home/runner/.cache/bazel-repo
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh scripts/*.py patches/*.py anykernel3/anykernel.sh
+          ./scripts/build_gki.sh \
+            --patch-level "${{ needs.plan.outputs.os_patch_level }}" \
+            --variant "${{ matrix.variant }}" \
+            --brand "${{ inputs.brand_name || '' }}" \
+            --keep-kmi true \
+            --build-boot-img "${{ inputs.build_boot_img != false && 'true' || 'false' }}" \
+            --work-dir "${{ github.workspace }}/work" \
+            --out-dir "${{ github.workspace }}/dist/${{ matrix.variant }}"
+
+      - name: Prune Oversized Bazel Disk Cache (> 4 GB)
+        if: always()
+        shell: bash
+        run: |
+          if [ -d /home/runner/.cache/bazel-disk ]; then
+            SIZE_MB="$(du -sm /home/runner/.cache/bazel-disk | awk '{print $1}')"
+            echo "Bazel disk cache size: ${SIZE_MB} MB"
+            if [ "${SIZE_MB:-0}" -gt 4096 ]; then
+              echo "Trimming oldest Bazel disk cache entries to stay under GitHub cache quota..."
+              find /home/runner/.cache/bazel-disk -type f -printf '%T@ %p\n' | sort -n | head -n 4000 | cut -d' ' -f2- | xargs -r rm -f
+            fi
+          fi
+
+      - name: Collect Patch Rejects on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-rejects-${{ needs.plan.outputs.os_patch_level }}-${{ matrix.variant }}
+          path: |
+            work/kernel/**/*.rej
+            dist/${{ matrix.variant }}/build-reports/**
+            dist/${{ matrix.variant }}/built.config
+          if-no-files-found: ignore
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx809j-6.12-${{ needs.plan.outputs.os_patch_level }}-${{ matrix.variant }}
+          path: dist/${{ matrix.variant }}/**
+          retention-days: 30
+
+      - name: Write Job Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## NX809J Android 16 GKI 6.12 Build Summary (${{ matrix.variant }})"
+            echo ""
+            if [ -f "dist/${{ matrix.variant }}/build_metadata.env" ]; then
+              echo '```ini'
+              cat "dist/${{ matrix.variant }}/build_metadata.env"
+              echo '```'
+            fi
+            if [ -f "dist/${{ matrix.variant }}/build-reports/abi-gate.txt" ]; then
+              echo "### ABI / KMI Verification Gate"
+              echo '```text'
+              cat "dist/${{ matrix.variant }}/build-reports/abi-gate.txt"
+              echo '```'
+            fi
+            if [ -f "dist/${{ matrix.variant }}/SHA256SUMS.txt" ]; then
+              echo "### SHA-256 Checksums"
+              echo '```text'
+              cat "dist/${{ matrix.variant }}/SHA256SUMS.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish GitHub Release
+    needs: [plan, build]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Assemble Release Assets & Notes
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find release-artifacts -type f \( -name '*.zip' -o -name '*.img' -o -name 'Image_*.gz' \) -exec cp {} release-files/ \;
+          find release-artifacts -type f -name 'abi-gate.txt' -exec head -n 30 {} \; > /tmp/abi_summary.txt || true
+
+          # Build combined SHA256SUMS.txt
+          (
+            cd release-files
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          META="$(find release-artifacts -type f -name 'build_metadata.env' | head -n1 || true)"
+          if [ -n "$META" ]; then
+            # shellcheck disable=SC1090
+            source "$META"
+          fi
+
+          TAG="${{ needs.plan.outputs.release_tag }}"
+          TITLE="NX809J Android 16 GKI ${KERNEL_FULL_VER:-6.12} (${TAG})"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+
+          cat > release-notes.md <<EOF
+          ## Nubia RedMagic 11 Pro (NX809J / \`canoe\` / \`qwjujube\`) — Android 16 GKI 6.12
+
+          Pure AOSP Android 16 GKI 2.0 kernel built with Google Kleaf (ThinLTO, 4K pages), strict zero-drift KMI/ABI gate, **KernelSU-Next** (Built-in GKI2 / Inline Hooks / Magic Mount), and **SUSFS ${SUSFS_VERSION:-v2.4.0}** (\`gki-android16-6.12\`).
+
+          ### Build Provenance
+          - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android16-6.12-${OS_PATCH_LEVEL:-2025-06}\`, KMI gen \`${KMI_GEN:-5}\`)
+          - **Kernel Banner:** \`${BUILT_UTS:-stock KMI}\`
+          - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
+          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
+          - **SUSFS:** \`${SUSFS_VERSION:-n/a}\` (\`gki-android16-6.12\` commit \`${SUSFS_COMMIT:-n/a}\`, inline hooks + cred leak & symbol hiding fixes)
+          - **ABI / KMI Gate:** Passed (0 CRC mismatches against \`android/abi_gki_aarch64.stg\`)
+
+          ### Flashing (Recommended)
+          1. Flash \`AK3_NX809J_*.zip\` via custom recovery (TWRP / OrangeFox) or Kernel Flasher / Horizon Kernel Flasher.
+          2. Reboot and install the latest **KernelSU-Next Manager** APK.
+          3. Install the official \`susfs4ksu\` module zip if configuring SUSFS policies from userspace.
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat release-files/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.plan.outputs.release_tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+            gh release edit "$TAG" --title "${{ steps.prep.outputs.title }}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-files/* \
+              --title "${{ steps.prep.outputs.title }}" \
+              --notes-file release-notes.md
+          fi

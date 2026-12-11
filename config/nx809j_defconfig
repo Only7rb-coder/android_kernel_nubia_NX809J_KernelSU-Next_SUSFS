@@ -1,0 +1,34 @@
+# Reference defconfig delta for Nubia RedMagic 11 Pro (NX809J / canoe / qwjujube)
+# Base: AOSP GKI gki_defconfig (android16-6.12, ARM64, 4K pages, ThinLTO via Kleaf --config=fast)
+# Stock kernel baseline: 6.12.23-android16-5-gf1bdb13583da-ab13761046-4k
+#
+# In Kleaf builds this is applied via --defconfig_fragment=//common:nx809j_defconfig.fragment
+# assembled from config/nx809j_gki.fragment (+ config/ksun_susfs.fragment for root builds).
+# For standalone make builds, merge onto arch/arm64/configs/gki_defconfig with scripts/kconfig/merge_config.sh.
+
+# Page size & GKI KMI contract (already set in gki_defconfig; documented here for clarity)
+CONFIG_ARM64_4K_PAGES=y
+CONFIG_LOCALVERSION="-4k"
+
+# Magic Mount / OverlayFS / Symbol visibility for KernelSU-Next
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# KernelSU-Next (Built-in GKI2 + Inline Hooks)
+CONFIG_KSU=y
+
+# SUSFS v2.4.0+ (Inline Hooks + Symbol Hiding + Cred Leak Fix)
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
