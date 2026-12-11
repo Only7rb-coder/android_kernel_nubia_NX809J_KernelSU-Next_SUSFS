@@ -238,7 +238,11 @@ jobs:
           set -euo pipefail
           mkdir -p release-files
           find release-artifacts -type f \( -name '*.zip' -o -name '*.img' -o -name 'Image_*.gz' \) -exec cp {} release-files/ \;
-          find release-artifacts -type f -name 'abi-gate.txt' -exec cp {} release-files/abi-gate.txt \; || true
+          for report in release-artifacts/*/build-reports/abi-gate.txt; do
+            [ -f "$report" ] || continue
+            ART_DIR="$(basename "$(dirname "$(dirname "$report")")")"
+            cp "$report" "release-files/abi-gate-${ART_DIR}.txt"
+          done
 
           # Build combined SHA256SUMS.txt
           (
@@ -246,7 +250,10 @@ jobs:
             sha256sum * > SHA256SUMS.txt
           )
 
-          META="$(find release-artifacts -type f -name 'build_metadata.env' | head -n1 || true)"
+          META="$(find release-artifacts -path '*ksun-susfs*' -name 'build_metadata.env' | head -n1 || true)"
+          if [ -z "$META" ]; then
+            META="$(find release-artifacts -type f -name 'build_metadata.env' | head -n1 || true)"
+          fi
           if [ -n "$META" ]; then
             # shellcheck disable=SC1090
             source "$META"
