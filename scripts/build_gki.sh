@@ -19,6 +19,7 @@ fi
 
 # Defaults
 OS_PATCH_LEVEL="2025-06"        # 6.12.23 — exact stock NX809J baseline
+STOCK_TAG=""                    # auto-defaults to android16-6.12-2025-06_r8 for 2025-06
 VARIANT="ksun-susfs"            # ksun-susfs | vanilla
 BRAND_NAME=""                   # empty = stock KMI version string (max compatibility & stealth)
 KEEP_KMI="true"                 # preserve -android16-<KMI_GEN> when BRAND_NAME is set
@@ -28,7 +29,9 @@ BUILD_BOOT_IMG="true"
 SPOOF_CONFIG_GZ="true"
 SKIP_SYNC="false"
 KSU_COMMIT=""                   # empty = latest pershoot/KernelSU-Next dev-susfs (tracks KernelSU-Next dev)
+KSU_UAPI_VERSION="5"            # 5 = matches official released KernelSU-Next Manager v3.4.2 / v3.4.2-spoofed; use 'upstream' for dev UAPI
 SUSFS_COMMIT=""                 # empty = latest simonpunk/susfs4ksu gki-android16-6.12
+NOMOUNT_COMMIT=""               # empty = latest maxsteeel/nomount master (v2.3.1+)
 
 usage() {
   cat <<'EOF'
@@ -36,6 +39,7 @@ Usage: scripts/build_gki.sh [options]
 
 Options:
   --patch-level <YYYY-MM|lts>   Android 16 6.12 GKI patch level (default: 2025-06 -> 6.12.23 stock baseline)
+  --stock-tag <tag>             Explicit AOSP release tag for common/ (auto: android16-6.12-2025-06_r8 on 2025-06)
   --variant <ksun-susfs|vanilla> Build variant (default: ksun-susfs)
   --brand <string>              Optional kernel branding suffix (default: empty = stock KMI string)
   --keep-kmi <true|false>       Keep stock KMI generation suffix when branding (default: true)
@@ -44,7 +48,9 @@ Options:
   --build-boot-img <true|false> Also pack GKI v4 boot.img alongside AnyKernel3 ZIP (default: true)
   --spoof-config-gz <true|false> Spoof /proc/config.gz with clean stock GKI config (default: true)
   --ksu-commit <sha>            Pin specific KernelSU-Next (dev-susfs) commit (default: latest)
+  --ksu-uapi-version <N|upstream> KernelSU-Next UAPI version to advertise (default: 5 for v3.4.2 manager)
   --susfs-commit <sha>          Pin specific susfs4ksu (gki-android16-6.12) commit (default: latest)
+  --nomount-commit <sha|tag>    Pin specific maxsteeel/nomount commit or tag (default: latest master)
   --skip-sync                   Reuse already-synced kernel workspace (local incremental rebuilds)
   -h, --help                    Show this help
 EOF
@@ -53,6 +59,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --patch-level) OS_PATCH_LEVEL="$2"; shift 2 ;;
+    --stock-tag) STOCK_TAG="$2"; shift 2 ;;
     --variant) VARIANT="$2"; shift 2 ;;
     --brand) BRAND_NAME="$2"; shift 2 ;;
     --keep-kmi) KEEP_KMI="$2"; shift 2 ;;
@@ -61,12 +68,19 @@ while [[ $# -gt 0 ]]; do
     --build-boot-img) BUILD_BOOT_IMG="$2"; shift 2 ;;
     --spoof-config-gz) SPOOF_CONFIG_GZ="$2"; shift 2 ;;
     --ksu-commit) KSU_COMMIT="$2"; shift 2 ;;
+    --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
     --susfs-commit) SUSFS_COMMIT="$2"; shift 2 ;;
+    --nomount-commit) NOMOUNT_COMMIT="$2"; shift 2 ;;
     --skip-sync) SKIP_SYNC="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+# Auto-pin exact stock RedMagic 11 Pro (NX809J) AOSP GKI tag for 2025-06
+if [ "$OS_PATCH_LEVEL" = "2025-06" ] && [ -z "$STOCK_TAG" ]; then
+  STOCK_TAG="android16-6.12-2025-06_r8"
+fi
 
 case "$VARIANT" in
   ksun-susfs|vanilla) ;;
@@ -132,7 +146,11 @@ if [ "$SKIP_SYNC" != "true" ]; then
       DEFAULT_MANIFEST=".repo/manifests/default.xml"
       REMOTE_BRANCH="$(git ls-remote https://android.googlesource.com/kernel/common "${FORMATTED_BRANCH}" || true)"
       TAG_FALLBACK=""
-      if grep -q "deprecated/" <<< "$REMOTE_BRANCH"; then
+      if [ -n "$STOCK_TAG" ]; then
+        echo "[*] Pinning exact stock AOSP GKI release tag: ${STOCK_TAG}"
+        sed -i "/path=\"common\"/ s|revision=\"[^\"]*\"|revision=\"refs/tags/${STOCK_TAG}\"|" "$DEFAULT_MANIFEST"
+        TAG_FALLBACK="$STOCK_TAG"
+      elif grep -q "deprecated/" <<< "$REMOTE_BRANCH"; then
         echo "[*] Rewriting manifest for deprecated/${FORMATTED_BRANCH}"
         sed -i "s|\"${FORMATTED_BRANCH}\"|\"deprecated/${FORMATTED_BRANCH}\"|g" "$DEFAULT_MANIFEST"
       elif [ -z "$REMOTE_BRANCH" ]; then
@@ -186,18 +204,31 @@ echo "[+] Synced GKI kernel: ${KERNEL_FULL_VER} (android16-6.12, KMI=${KMI_GEN:-
 # ---------------------------------------------------------------------------
 # 3. Deterministic build timestamp (exported into Kleaf build.config)
 # ---------------------------------------------------------------------------
-if [[ "$OS_PATCH_LEVEL" =~ ^[0-9]{4}-[0-9]{2}$ ]]; then
-  TS_YM="$OS_PATCH_LEVEL"
+STOCK_SCM_SUFFIX=""
+if [ "$OS_PATCH_LEVEL" = "2025-06" ] && [ "$STOCK_TAG" = "android16-6.12-2025-06_r8" ]; then
+  # Exact byte-for-byte stock NX809J (RedMagic 11 Pro) GKI identity from Google certified r8:
+  # 6.12.23-android16-5-gf1bdb13583da-ab13761046-4k (kleaf@build-host) #1 SMP PREEMPT Wed Jul  9 10:22:53 UTC 2025
+  STOCK_SCM_SUFFIX="-gf1bdb13583da-ab13761046"
+  export SOURCE_DATE_EPOCH="1752056573"
+  export KBUILD_BUILD_TIMESTAMP="Wed Jul  9 10:22:53 UTC 2025"
 else
-  TS_YM="$(date -u +%Y-%m)"
+  STOCK_SCM_SUFFIX="-g${KERNEL_SOURCE_COMMIT:0:12}"
+  COMMIT_EPOCH="$(git -C "$COMMON" log -1 --pretty=%ct 2>/dev/null || true)"
+  if [[ "$COMMIT_EPOCH" =~ ^[0-9]+$ ]] && [ "$COMMIT_EPOCH" -gt 0 ]; then
+    export SOURCE_DATE_EPOCH="$COMMIT_EPOCH"
+  elif [[ "$OS_PATCH_LEVEL" =~ ^[0-9]{4}-[0-9]{2}$ ]]; then
+    export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
+  else
+    export SOURCE_DATE_EPOCH="$(date -u +%s)"
+  fi
+  export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
 fi
-export SOURCE_DATE_EPOCH="$(date -u -d "${TS_YM}-05 04:20:00 UTC" +%s)"
-export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%a %b %d %H:%M:%S UTC %Y')"
 export KBUILD_BUILD_USER="kleaf"
 export KBUILD_BUILD_HOST="build-host"
+export KBUILD_BUILD_VERSION="1"
 export GIT_AUTHOR_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%dT%H:%M:%SZ')"
 export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
-echo "[*] Build timestamp: $KBUILD_BUILD_TIMESTAMP (epoch=$SOURCE_DATE_EPOCH)"
+echo "[*] Build timestamp: $KBUILD_BUILD_TIMESTAMP (epoch=$SOURCE_DATE_EPOCH, scm=${STOCK_SCM_SUFFIX})"
 
 # ---------------------------------------------------------------------------
 # 4. Host GLIBC >= 2.38 resolve_btfids fix
@@ -274,10 +305,12 @@ KSU_RESOLVED_COMMIT=""
 KSU_UPSTREAM_BASE=""
 SUSFS_VERSION=""
 SUSFS_RESOLVED_COMMIT=""
+NOMOUNT_VERSION=""
+NOMOUNT_RESOLVED_COMMIT=""
 
 if [ "$VARIANT" = "ksun-susfs" ]; then
   echo "=================================================================="
-  echo "[*] Integrating KernelSU-Next (dev-susfs) + SUSFS v2.4.0+ (6.12)"
+  echo "[*] Integrating KernelSU-Next (dev-susfs) + SUSFS v2.4.0+ + NoMount (6.12)"
   echo "=================================================================="
   cd "$KERNEL_WS"
 
@@ -315,6 +348,24 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   # Soften mrproper config guard if present
   if grep -q 'KernelSU requires either CONFIG_KPROBES' "$KBUILD"; then
     sed -i 's/$(error "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/$(warning "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/' "$KBUILD"
+  fi
+
+  # Align KernelSU-Next UAPI version with official released Manager APK (default: 5 for v3.4.2 / v3.4.2-spoofed)
+  if [ "$KSU_UAPI_VERSION" != "upstream" ] && [[ "$KSU_UAPI_VERSION" =~ ^[0-9]+$ ]]; then
+    UAPI_HDR="$KSUN_DIR/uapi/supercall.h"
+    DISPATCH_C="$KSUN_DIR/kernel/supercall/dispatch.c"
+    if [ -f "$UAPI_HDR" ]; then
+      sed -i -E "s|^static const __u32 KERNEL_SU_UAPI_VERSION = [0-9]+;|static const __u32 KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION};|" "$UAPI_HDR"
+      grep -q "KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION};" "$UAPI_HDR" || {
+        echo "ERROR: Failed to patch KERNEL_SU_UAPI_VERSION in $UAPI_HDR" >&2
+        exit 1
+      }
+      echo "[+] Set KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION} (matches released Manager APK)"
+    fi
+    if [ "$KSU_UAPI_VERSION" -le 5 ] && [ -f "$DISPATCH_C" ] && grep -q 'KSU_GET_INFO_FLAG_PREINIT' "$DISPATCH_C"; then
+      sed -i 's|if (ksu_preinit_enabled_param() && !ksu_late_loaded)|if (KERNEL_SU_UAPI_VERSION >= 6 \&\& ksu_preinit_enabled_param() \&\& !ksu_late_loaded)|' "$DISPATCH_C"
+      echo "[+] Guarded UAPI v6 PREINIT flag in supercall/dispatch.c for strict UAPI v${KSU_UAPI_VERSION} parity"
+    fi
   fi
 
   # Symlink into kernel/common/drivers/kernelsu
@@ -363,6 +414,46 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
     echo "[+] Added VMA_PAD_START fallback in fs/proc/task_mmu.c"
   fi
 
+  # 7d. Integrate built-in NoMount (maxsteeel/nomount, CONFIG_NOMOUNT=y)
+  NOMOUNT_DIR="$WORK_DIR/nomount"
+  rm -rf "$NOMOUNT_DIR" "$COMMON/fs/nomount"
+  retry git clone https://github.com/maxsteeel/nomount.git "$NOMOUNT_DIR"
+  if [ -n "$NOMOUNT_COMMIT" ]; then
+    git -C "$NOMOUNT_DIR" checkout --detach "$NOMOUNT_COMMIT"
+  fi
+  NOMOUNT_RESOLVED_COMMIT="$(git -C "$NOMOUNT_DIR" rev-parse HEAD)"
+  NOMOUNT_COMMITS="$(git -C "$NOMOUNT_DIR" rev-list --count HEAD)"
+  NOMOUNT_VERSION="$(git -C "$NOMOUNT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "v2.3.1")"
+  echo "[+] NoMount commit : ${NOMOUNT_RESOLVED_COMMIT:0:12} (tag ${NOMOUNT_VERSION}, commits=${NOMOUNT_COMMITS})"
+
+  mkdir -p "$COMMON/fs/nomount"
+  cp -f "$NOMOUNT_DIR/kernel/src/"* "$COMMON/fs/nomount/"
+  # Pin NOMOUNT_COMMIT_COUNT directly in Makefile so hermetic Kleaf sandbox doesn't need .git
+  python3 - "$COMMON/fs/nomount/Makefile" "$NOMOUNT_COMMITS" <<'PY'
+import re, sys
+path, count = sys.argv[1], sys.argv[2]
+src = open(path, "r", encoding="utf-8").read()
+src = re.sub(r'NOMOUNT_COMMITS\s*:=\s*\$\(shell[\s\S]*?\)\n', f'NOMOUNT_COMMITS := {count}\n', src, count=1)
+open(path, "w", encoding="utf-8").write(src)
+PY
+  grep -q 'obj-$(CONFIG_NOMOUNT) += nomount/' "$COMMON/fs/Makefile" \
+    || printf '\nobj-$(CONFIG_NOMOUNT) += nomount/\n' >> "$COMMON/fs/Makefile"
+  if ! grep -q 'source "fs/nomount/Kconfig"' "$COMMON/fs/Kconfig"; then
+    awk '
+      /^endmenu/ { last_match = NR }
+      { lines[NR] = $0 }
+      END {
+        for (i = 1; i <= NR; i++) {
+          if (i == last_match) print "source \"fs/nomount/Kconfig\""
+          print lines[i]
+        }
+      }
+    ' "$COMMON/fs/Kconfig" > "$COMMON/fs/Kconfig.tmp" && mv "$COMMON/fs/Kconfig.tmp" "$COMMON/fs/Kconfig"
+  fi
+
+  # 7e. Stealth hardening: silence NoMount/SUSFS boot dmesg + hide NoMount symbols in kallsyms
+  python3 "$REPO_ROOT/patches/harden_stealth.py" "$COMMON"
+
   # Remove patch file before git commit & verify zero rejects
   rm -f "$COMMON/50_add_susfs_in_gki-android16-6.12.patch"
   REJ_FILES="$(find "$COMMON" "$KSUN_DIR" -name '*.rej' 2>/dev/null || true)"
@@ -372,7 +463,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
     exit 1
   fi
 
-  # 7d. Append KernelSU-Next + SUSFS Kconfig fragment
+  # 7f. Append KernelSU-Next + SUSFS + NoMount Kconfig fragment
   python3 "$REPO_ROOT/patches/append_fragment.py" \
     "$REPO_ROOT/config/ksun_susfs.fragment" \
     --dest "$FRAG_FILE" \
@@ -416,7 +507,24 @@ if grep -q 'protected_module_names_list' common/BUILD.bazel; then
 fi
 
 if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
-  sed -i '/stable_scmversion_cmd/s/-maybe-dirty//g' build/kernel/kleaf/impl/stamp.bzl
+  EFFECTIVE_SCM_SUFFIX="$STOCK_SCM_SUFFIX"
+  [ -n "$BRAND_NAME" ] && EFFECTIVE_SCM_SUFFIX=""
+  python3 - build/kernel/kleaf/impl/stamp.bzl "$EFFECTIVE_SCM_SUFFIX" "$SOURCE_DATE_EPOCH" <<'PY'
+import sys
+path, scm_suffix, epoch = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open(path, "r", encoding="utf-8").read()
+if "echo '-maybe-dirty'" not in src:
+    raise SystemExit(f"ERROR: expected echo '-maybe-dirty' not found in {path}")
+src = src.replace("echo '-maybe-dirty'", f"echo '{scm_suffix}'")
+if "export SOURCE_DATE_EPOCH=0" not in src:
+    raise SystemExit(f"ERROR: expected export SOURCE_DATE_EPOCH=0 not found in {path}")
+src = src.replace("export SOURCE_DATE_EPOCH=0", f"export SOURCE_DATE_EPOCH={epoch}")
+open(path, "w", encoding="utf-8").write(src)
+print(f"[+] Patched {path}: scm_suffix='{scm_suffix}', SOURCE_DATE_EPOCH={epoch}")
+PY
+fi
+if [ -f build/kernel/_setup_env.sh ]; then
+  sed -i 's|^export KBUILD_BUILD_USER=build-user$|export KBUILD_BUILD_USER=kleaf|' build/kernel/_setup_env.sh
 fi
 sed -i 's/-dirty//' common/scripts/setlocalversion
 
@@ -477,9 +585,13 @@ python3 "$REPO_ROOT/patches/verify_fragment.py" "$FRAG_FILE" --config "$CONFIG_O
 if [ "$VARIANT" = "ksun-susfs" ]; then
   grep -qx 'CONFIG_KSU=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU=y missing from built .config" >&2; exit 1; }
   grep -qx 'CONFIG_KSU_SUSFS=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU_SUSFS=y missing from built .config" >&2; exit 1; }
+  grep -qx 'CONFIG_NOMOUNT=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_NOMOUNT=y missing from built .config" >&2; exit 1; }
   SUSFS_STRINGS="$(grep -ac susfs "$IMAGE_PATH" || true)"
   echo "[+] Verified SUSFS strings in built Image: $SUSFS_STRINGS"
   [ "${SUSFS_STRINGS:-0}" -gt 0 ] || { echo "ERROR: No susfs symbols/strings found in built Image!" >&2; exit 1; }
+  NOMOUNT_STRINGS="$(grep -ac nomount "$IMAGE_PATH" || true)"
+  echo "[+] Verified NoMount strings in built Image: $NOMOUNT_STRINGS"
+  [ "${NOMOUNT_STRINGS:-0}" -gt 0 ] || { echo "ERROR: No nomount key_type/strings found in built Image!" >&2; exit 1; }
 fi
 
 # Strict KMI/ABI verification gate (fails build if any stock CRC drifted)
@@ -488,6 +600,17 @@ bash "$REPO_ROOT/scripts/abi_gate.sh" "$KERNEL_WS" "$OUT_DIR/build-reports"
 # Extract actual utsrelease from built Image
 BUILT_UTS="$(strings "$IMAGE_PATH" | grep -E "^Linux version ${K_VER}\.${K_PATCH}\." | head -n1 || true)"
 echo "[+] Built kernel banner: ${BUILT_UTS:-unknown}"
+
+# Stock Identity Verification Gate (guarantees 100% parity with stock NX809J)
+if [ "$OS_PATCH_LEVEL" = "2025-06" ] && [ "$STOCK_TAG" = "android16-6.12-2025-06_r8" ] && [ -z "$BRAND_NAME" ]; then
+  EXPECTED_REL="Linux version 6.12.23-android16-5-gf1bdb13583da-ab13761046-4k"
+  EXPECTED_HOST="(kleaf@build-host)"
+  EXPECTED_TS="#1 SMP PREEMPT Wed Jul  9 10:22:53 UTC 2025"
+  grep -qF "$EXPECTED_REL" <<< "$BUILT_UTS" || { echo "ERROR: Kernel release mismatch! Got: $BUILT_UTS" >&2; exit 1; }
+  grep -qF "$EXPECTED_HOST" <<< "$BUILT_UTS" || { echo "ERROR: Kernel build host/user mismatch! Got: $BUILT_UTS" >&2; exit 1; }
+  grep -qF "$EXPECTED_TS" <<< "$BUILT_UTS" || { echo "ERROR: Kernel build timestamp mismatch! Got: $BUILT_UTS" >&2; exit 1; }
+  echo "[+] Stock NX809J identity gate PASSED (exact uname -r, kleaf@build-host, and Wed Jul  9 10:22:53 UTC 2025)"
+fi
 
 # ---------------------------------------------------------------------------
 # 12. Package AnyKernel3 ZIP + Image.gz + optional boot.img + SHA256SUMS
@@ -500,7 +623,9 @@ bash "$REPO_ROOT/scripts/pack_anykernel3.sh" \
   --patch-level "$OS_PATCH_LEVEL" \
   --ksu-version "$KSU_VERSION" \
   --ksu-tag "$KSU_TAG" \
+  --ksu-uapi-version "$KSU_UAPI_VERSION" \
   --susfs-version "$SUSFS_VERSION" \
+  --nomount-version "$NOMOUNT_VERSION" \
   --kernel-ws "$KERNEL_WS" \
   --build-boot-img "$BUILD_BOOT_IMG"
 
@@ -508,15 +633,19 @@ bash "$REPO_ROOT/scripts/pack_anykernel3.sh" \
 {
   printf 'KERNEL_FULL_VER=%q\n' "$KERNEL_FULL_VER"
   printf 'OS_PATCH_LEVEL=%q\n' "$OS_PATCH_LEVEL"
+  printf 'STOCK_TAG=%q\n' "$STOCK_TAG"
   printf 'KMI_GEN=%q\n' "$KMI_GEN"
   printf 'VARIANT=%q\n' "$VARIANT"
   printf 'KERNEL_SOURCE_COMMIT=%q\n' "$KERNEL_SOURCE_COMMIT"
   printf 'KSU_VERSION=%q\n' "$KSU_VERSION"
   printf 'KSU_TAG=%q\n' "$KSU_TAG"
+  printf 'KSU_UAPI_VERSION=%q\n' "$KSU_UAPI_VERSION"
   printf 'KSU_COMMIT=%q\n' "$KSU_RESOLVED_COMMIT"
   printf 'KSU_UPSTREAM_BASE=%q\n' "$KSU_UPSTREAM_BASE"
   printf 'SUSFS_VERSION=%q\n' "$SUSFS_VERSION"
   printf 'SUSFS_COMMIT=%q\n' "$SUSFS_RESOLVED_COMMIT"
+  printf 'NOMOUNT_VERSION=%q\n' "$NOMOUNT_VERSION"
+  printf 'NOMOUNT_COMMIT=%q\n' "$NOMOUNT_RESOLVED_COMMIT"
   printf 'BUILT_UTS=%q\n' "$BUILT_UTS"
 } > "$OUT_DIR/build_metadata.env"
 
@@ -524,15 +653,19 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     echo "KERNEL_FULL_VER=${KERNEL_FULL_VER}"
     echo "OS_PATCH_LEVEL=${OS_PATCH_LEVEL}"
+    echo "STOCK_TAG=${STOCK_TAG}"
     echo "KMI_GEN=${KMI_GEN}"
     echo "VARIANT=${VARIANT}"
     echo "KERNEL_SOURCE_COMMIT=${KERNEL_SOURCE_COMMIT}"
     echo "KSU_VERSION=${KSU_VERSION}"
     echo "KSU_TAG=${KSU_TAG}"
+    echo "KSU_UAPI_VERSION=${KSU_UAPI_VERSION}"
     echo "KSU_COMMIT=${KSU_RESOLVED_COMMIT}"
     echo "KSU_UPSTREAM_BASE=${KSU_UPSTREAM_BASE}"
     echo "SUSFS_VERSION=${SUSFS_VERSION}"
     echo "SUSFS_COMMIT=${SUSFS_RESOLVED_COMMIT}"
+    echo "NOMOUNT_VERSION=${NOMOUNT_VERSION}"
+    echo "NOMOUNT_COMMIT=${NOMOUNT_RESOLVED_COMMIT}"
     echo "BUILT_UTS=${BUILT_UTS}"
   } >> "$GITHUB_OUTPUT"
 fi

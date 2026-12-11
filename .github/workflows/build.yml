@@ -38,6 +38,10 @@ on:
         description: "Optional kernel branding suffix (empty = stock KMI version string)"
         type: string
         default: ""
+      ksu_uapi_version:
+        description: "KernelSU-Next UAPI version (5 = official v3.4.2 / v3.4.2-spoofed manager; 'upstream' = dev HEAD)"
+        type: string
+        default: "5"
       build_boot_img:
         description: "Also generate AVB v4 boot.img alongside AnyKernel3 ZIP and Image.gz"
         type: boolean
@@ -159,6 +163,7 @@ jobs:
             --variant "${{ matrix.variant }}" \
             --brand "${{ inputs.brand_name || '' }}" \
             --keep-kmi true \
+            --ksu-uapi-version "${{ inputs.ksu_uapi_version || '5' }}" \
             --build-boot-img "${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}" \
             --work-dir "${{ github.workspace }}/work" \
             --out-dir "${{ github.workspace }}/dist/${{ matrix.variant }}"
@@ -272,8 +277,9 @@ jobs:
           - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android16-6.12-${OS_PATCH_LEVEL:-2025-06}\`, KMI gen \`${KMI_GEN:-5}\`)
           - **Kernel Banner:** \`${BUILT_UTS:-stock KMI}\`
           - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
-          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
+          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
           - **SUSFS:** \`${SUSFS_VERSION:-n/a}\` (\`gki-android16-6.12\` commit \`${SUSFS_COMMIT:-n/a}\`, inline hooks + cred leak & symbol hiding fixes)
+          - **NoMount:** \`${NOMOUNT_VERSION:-v2.3.1}\` (built-in \`CONFIG_NOMOUNT=y\`, commit \`${NOMOUNT_COMMIT:-n/a}\`, silent dmesg + hidden kallsyms)
           - **ABI / KMI Gate:** Passed (0 CRC mismatches against \`android/abi_gki_aarch64.stg\`)
 
           ### Flashing (Recommended)

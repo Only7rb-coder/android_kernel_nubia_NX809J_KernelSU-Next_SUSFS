@@ -12,7 +12,9 @@ VARIANT="ksun-susfs"
 OS_PATCH_LEVEL="2025-06"
 KSU_VERSION=""
 KSU_TAG=""
+KSU_UAPI_VERSION=""
 SUSFS_VERSION=""
+NOMOUNT_VERSION=""
 KERNEL_WS=""
 BUILD_BOOT_IMG="true"
 
@@ -25,7 +27,9 @@ while [[ $# -gt 0 ]]; do
     --patch-level) OS_PATCH_LEVEL="$2"; shift 2 ;;
     --ksu-version) KSU_VERSION="$2"; shift 2 ;;
     --ksu-tag) KSU_TAG="$2"; shift 2 ;;
+    --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
     --susfs-version) SUSFS_VERSION="$2"; shift 2 ;;
+    --nomount-version) NOMOUNT_VERSION="$2"; shift 2 ;;
     --kernel-ws) KERNEL_WS="$2"; shift 2 ;;
     --build-boot-img) BUILD_BOOT_IMG="$2"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
@@ -58,8 +62,9 @@ cp "$IMAGE_PATH" "$WORK/ak3/Image"
   echo "Kernel   : ${KERNEL_FULL_VER}-android16 (${OS_PATCH_LEVEL}, 4K GKI)"
   echo "Variant  : ${TAG_SUFFIX}"
   if [ "$VARIANT" = "ksun-susfs" ]; then
-    echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, Inline Hooks + Magic Mount)"
+    echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Inline Hooks + Magic Mount)"
     echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0}"
+    echo "NoMount  : ${NOMOUNT_VERSION:-v2.3.1} (built-in CONFIG_NOMOUNT=y)"
   else
     echo "Root     : None (Vanilla GKI)"
   fi
