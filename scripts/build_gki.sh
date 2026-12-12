@@ -520,20 +520,19 @@ if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
   EFFECTIVE_SCM_SUFFIX="$STOCK_SCM_SUFFIX"
   [ -n "$BRAND_NAME" ] && EFFECTIVE_SCM_SUFFIX=""
   python3 - build/kernel/kleaf/impl/stamp.bzl "$EFFECTIVE_SCM_SUFFIX" "$SOURCE_DATE_EPOCH" <<'PY'
-import re, sys
+import shutil, sys
+from pathlib import Path
 path, scm_suffix, epoch = sys.argv[1], sys.argv[2], sys.argv[3]
-src = open(path, "r", encoding="utf-8").read()
-if "# NX809J_STAMP_PATCHED" in src:
-    src = re.sub(r"echo '[^']*' # NX809J_SCM", f"echo '{scm_suffix}' # NX809J_SCM", src)
-    src = re.sub(r"export SOURCE_DATE_EPOCH=[0-9]+ # NX809J_EPOCH", f"export SOURCE_DATE_EPOCH={epoch} # NX809J_EPOCH", src)
-else:
-    if "echo '-maybe-dirty'" not in src:
-        raise SystemExit(f"ERROR: expected echo '-maybe-dirty' not found in {path}")
-    src = src.replace("echo '-maybe-dirty'", f"echo '{scm_suffix}' # NX809J_SCM")
-    if "export SOURCE_DATE_EPOCH=0" not in src:
-        raise SystemExit(f"ERROR: expected export SOURCE_DATE_EPOCH=0 not found in {path}")
-    src = src.replace("export SOURCE_DATE_EPOCH=0", f"export SOURCE_DATE_EPOCH={epoch} # NX809J_EPOCH")
-    src = "# NX809J_STAMP_PATCHED\n" + src
+orig = Path(path + ".nx809j.orig")
+if not orig.exists():
+    shutil.copy2(path, orig)
+src = orig.read_text(encoding="utf-8")
+if "echo '-maybe-dirty'" not in src:
+    raise SystemExit(f"ERROR: expected echo '-maybe-dirty' not found in {path}")
+src = src.replace("echo '-maybe-dirty'", f"echo '{scm_suffix}'")
+if "export SOURCE_DATE_EPOCH=0" not in src:
+    raise SystemExit(f"ERROR: expected export SOURCE_DATE_EPOCH=0 not found in {path}")
+src = src.replace("export SOURCE_DATE_EPOCH=0", f"export SOURCE_DATE_EPOCH={epoch}")
 open(path, "w", encoding="utf-8").write(src)
 print(f"[+] Patched {path}: scm_suffix='{scm_suffix}', SOURCE_DATE_EPOCH={epoch}")
 PY
