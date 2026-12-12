@@ -1,7 +1,7 @@
 name: Build NX809J GKI 6.12 Kernel (KernelSU-Next + SUSFS)
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 on:
@@ -42,6 +42,18 @@ on:
         description: "KernelSU-Next UAPI version (5 = official v3.4.2 / v3.4.2-spoofed manager; 'upstream' = dev HEAD)"
         type: string
         default: "5"
+      ksu_commit:
+        description: "KernelSU-Next commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      susfs_commit:
+        description: "SUSFS commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      nomount_commit:
+        description: "NoMount commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
       build_boot_img:
         description: "Also generate AVB v4 boot.img alongside AnyKernel3 ZIP and Image.gz"
         type: boolean
@@ -71,10 +83,17 @@ jobs:
     steps:
       - id: plan
         shell: bash
+        env:
+          IN_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
+          IN_CREATE_RELEASE: ${{ inputs.create_release }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
         run: |
           set -euo pipefail
-          PATCH_LEVEL="${{ inputs.os_patch_level || '2025-06' }}"
-          VARIANT_IN="${{ inputs.variant || 'ksun-susfs' }}"
+          PATCH_LEVEL="${IN_PATCH_LEVEL:-2025-06}"
+          VARIANT_IN="${IN_VARIANT:-ksun-susfs}"
 
           if [ "$VARIANT_IN" = "both" ]; then
             VARIANTS='["ksun-susfs","vanilla"]'
@@ -83,11 +102,11 @@ jobs:
           fi
 
           SHOULD_RELEASE="false"
-          RELEASE_TAG="${{ inputs.release_tag }}"
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          RELEASE_TAG="${IN_RELEASE_TAG:-}"
+          if [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
             SHOULD_RELEASE="true"
             RELEASE_TAG="${GITHUB_REF_NAME}"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.create_release }}" = "true" ]; then
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IN_CREATE_RELEASE" = "true" ]; then
             SHOULD_RELEASE="true"
           fi
 
@@ -127,9 +146,14 @@ jobs:
           testing: false
 
       - name: Configure 16 GB Swap (for ThinLTO Link)
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 16
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
 
       - name: Install Host Dependencies
         shell: bash
@@ -155,18 +179,31 @@ jobs:
         env:
           BAZEL_DISK_CACHE: /home/runner/.cache/bazel-disk
           BAZEL_REPO_CACHE: /home/runner/.cache/bazel-repo
+          IN_PATCH_LEVEL: ${{ needs.plan.outputs.os_patch_level }}
+          IN_VARIANT: ${{ matrix.variant }}
+          IN_BRAND: ${{ inputs.brand_name }}
+          IN_KSU_UAPI: ${{ inputs.ksu_uapi_version }}
+          IN_KSU_COMMIT: ${{ inputs.ksu_commit }}
+          IN_SUSFS_COMMIT: ${{ inputs.susfs_commit }}
+          IN_NOMOUNT_COMMIT: ${{ inputs.nomount_commit }}
+          IN_BUILD_BOOT_IMG: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}
         run: |
           set -euo pipefail
           chmod +x scripts/*.sh scripts/*.py patches/*.py anykernel3/anykernel.sh
-          ./scripts/build_gki.sh \
-            --patch-level "${{ needs.plan.outputs.os_patch_level }}" \
-            --variant "${{ matrix.variant }}" \
-            --brand "${{ inputs.brand_name || '' }}" \
-            --keep-kmi true \
-            --ksu-uapi-version "${{ inputs.ksu_uapi_version || '5' }}" \
-            --build-boot-img "${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}" \
-            --work-dir "${{ github.workspace }}/work" \
-            --out-dir "${{ github.workspace }}/dist/${{ matrix.variant }}"
+          BUILD_ARGS=(
+            --patch-level "$IN_PATCH_LEVEL"
+            --variant "$IN_VARIANT"
+            --brand "${IN_BRAND:-}"
+            --keep-kmi true
+            --ksu-uapi-version "${IN_KSU_UAPI:-5}"
+            --build-boot-img "$IN_BUILD_BOOT_IMG"
+            --work-dir "${GITHUB_WORKSPACE}/work"
+            --out-dir "${GITHUB_WORKSPACE}/dist/${IN_VARIANT}"
+          )
+          [ -n "${IN_KSU_COMMIT:-}" ] && BUILD_ARGS+=(--ksu-commit "$IN_KSU_COMMIT")
+          [ -n "${IN_SUSFS_COMMIT:-}" ] && BUILD_ARGS+=(--susfs-commit "$IN_SUSFS_COMMIT")
+          [ -n "${IN_NOMOUNT_COMMIT:-}" ] && BUILD_ARGS+=(--nomount-commit "$IN_NOMOUNT_COMMIT")
+          ./scripts/build_gki.sh "${BUILD_ARGS[@]}"
 
       - name: Prune Oversized Bazel Disk Cache (> 4 GB)
         if: always()
@@ -230,6 +267,9 @@ jobs:
     needs: [plan, build]
     if: needs.plan.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
       - name: Download Built Artifacts
         uses: actions/download-artifact@v4

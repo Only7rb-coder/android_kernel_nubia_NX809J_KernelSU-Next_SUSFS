@@ -2,6 +2,7 @@
 /work/
 /out/
 /dist/
+/releases/
 /kernel/
 /susfs4ksu/
 /clang-*/

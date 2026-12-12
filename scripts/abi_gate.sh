@@ -6,6 +6,7 @@ set -euo pipefail
 
 KERNEL_WS="${1:?usage: abi_gate.sh <kernel_workspace> <report_dir>}"
 REPORT_DIR="${2:?usage: abi_gate.sh <kernel_workspace> <report_dir>}"
+ALLOW_MISSING_STG="${3:-}"
 
 mkdir -p "$REPORT_DIR"
 
@@ -25,9 +26,13 @@ for pat in '*/gki/aarch64/abi.stg' 'abi_gki_aarch64.stg' 'abi.stg'; do
 done
 
 if [ -z "$STG" ]; then
-  echo "WARNING: No in-tree .stg ABI definition found under $KERNEL_WS/common; skipping CRC diff." >&2
-  printf 'ABI gate: UNVERIFIED (no .stg in tree)\n' > "$REPORT_DIR/abi-gate.txt"
-  exit 0
+  if [ "$ALLOW_MISSING_STG" = "--allow-missing-stg" ]; then
+    echo "WARNING: No in-tree .stg ABI definition found under $KERNEL_WS/common; skipping CRC diff (--allow-missing-stg)." >&2
+    printf 'ABI gate: UNVERIFIED (no .stg in tree)\n' > "$REPORT_DIR/abi-gate.txt"
+    exit 0
+  fi
+  echo "ERROR: No in-tree .stg ABI definition found under $KERNEL_WS/common — refusing to ship unverified KMI." >&2
+  exit 1
 fi
 
 echo "[*] ABI gate: symvers=$SYMVERS"
@@ -54,13 +59,24 @@ compared="$(wc -l < "$TMP_DIR/joined.tsv" | tr -d ' ')"
 awk -F'\t' '$2 != $3' "$TMP_DIR/joined.tsv" > "$TMP_DIR/drift.tsv"
 drifted="$(wc -l < "$TMP_DIR/drift.tsv" | tr -d ' ')"
 
+cut -f1 "$TMP_DIR/ours.tsv" | LC_ALL=C sort -u > "$TMP_DIR/ours_names.txt"
+cut -f1 "$TMP_DIR/stock.tsv" | LC_ALL=C sort -u > "$TMP_DIR/stock_names.txt"
+LC_ALL=C comm -13 "$TMP_DIR/ours_names.txt" "$TMP_DIR/stock_names.txt" > "$TMP_DIR/missing.txt"
+missing="$(wc -l < "$TMP_DIR/missing.txt" | tr -d ' ')"
+
 {
   echo "NX809J GKI 6.12 ABI Gate Report"
   echo "==============================="
   echo "Stock ABI file : $STG"
   echo "Built symvers  : $SYMVERS"
   echo "Symbols checked: $compared"
+  echo "Missing symbols: $missing"
   echo "CRC mismatches : $drifted"
+  if [ "$missing" -gt 0 ]; then
+    echo ""
+    echo "Missing stock KMI symbols (first 50):"
+    head -n 50 "$TMP_DIR/missing.txt" | sed 's/^/  /'
+  fi
   if [ "$drifted" -gt 0 ]; then
     echo ""
     echo "Drifting symbols:"
@@ -70,8 +86,8 @@ drifted="$(wc -l < "$TMP_DIR/drift.tsv" | tr -d ' ')"
 
 cat "$REPORT_DIR/abi-gate.txt"
 
-if [ "$drifted" -gt 0 ]; then
-  echo "ERROR: ABI drift detected on $drifted symbol(s)! Refusing to ship KMI-broken kernel." >&2
+if [ "$drifted" -gt 0 ] || [ "$missing" -gt 0 ]; then
+  echo "ERROR: ABI failure detected ($drifted CRC mismatch(es), $missing missing symbol(s))! Refusing to ship KMI-broken kernel." >&2
   exit 1
 fi
 
@@ -86,4 +102,4 @@ if [ -n "$VIOL" ]; then
   echo "KMI violations : 0" >> "$REPORT_DIR/abi-gate.txt"
 fi
 
-echo "[+] ABI gate PASSED ($compared symbols verified, 0 CRC mismatches)"
+echo "[+] ABI gate PASSED ($compared symbols verified, 0 missing, 0 CRC mismatches)"

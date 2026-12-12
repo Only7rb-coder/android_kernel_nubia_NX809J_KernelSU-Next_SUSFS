@@ -28,10 +28,11 @@ OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
 BUILD_BOOT_IMG="true"
 SPOOF_CONFIG_GZ="true"
 SKIP_SYNC="false"
-KSU_COMMIT=""                   # empty = latest pershoot/KernelSU-Next dev-susfs (tracks KernelSU-Next dev)
+# Audited reproducible defaults (pass 'latest' to track upstream HEAD)
+KSU_COMMIT="1751afeabd88ff811e0ab0f32e475e1dff342a82"
 KSU_UAPI_VERSION="5"            # 5 = matches official released KernelSU-Next Manager v3.4.2 / v3.4.2-spoofed; use 'upstream' for dev UAPI
-SUSFS_COMMIT=""                 # empty = latest simonpunk/susfs4ksu gki-android16-6.12
-NOMOUNT_COMMIT=""               # empty = latest maxsteeel/nomount master (v2.3.1+)
+SUSFS_COMMIT="13815a70fb2f25e01783d4dccf5aa031e9facdbc"
+NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
 
 usage() {
   cat <<'EOF'
@@ -48,9 +49,10 @@ Options:
   --build-boot-img <true|false> Also pack GKI v4 boot.img alongside AnyKernel3 ZIP (default: true)
   --spoof-config-gz <true|false> Spoof /proc/config.gz with clean stock GKI config (default: true)
   --ksu-commit <sha>            Pin specific KernelSU-Next (dev-susfs) commit (default: latest)
+  --ksu-commit <sha|latest>     Pin KernelSU-Next (dev-susfs) commit (default: audited pin; 'latest' = HEAD)
   --ksu-uapi-version <N|upstream> KernelSU-Next UAPI version to advertise (default: 5 for v3.4.2 manager)
-  --susfs-commit <sha>          Pin specific susfs4ksu (gki-android16-6.12) commit (default: latest)
-  --nomount-commit <sha|tag>    Pin specific maxsteeel/nomount commit or tag (default: latest master)
+  --susfs-commit <sha|latest>   Pin susfs4ksu (gki-android16-6.12) commit (default: audited pin; 'latest' = HEAD)
+  --nomount-commit <sha|tag|latest> Pin maxsteeel/nomount commit/tag (default: audited pin; 'latest' = HEAD)
   --skip-sync                   Reuse already-synced kernel workspace (local incremental rebuilds)
   -h, --help                    Show this help
 EOF
@@ -318,7 +320,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   KSUN_DIR="$KERNEL_WS/KernelSU-Next"
   rm -rf "$KSUN_DIR" "$COMMON/drivers/kernelsu"
   retry git clone https://github.com/pershoot/KernelSU-Next.git -b dev-susfs "$KSUN_DIR"
-  if [ -n "$KSU_COMMIT" ]; then
+  if [ -n "$KSU_COMMIT" ] && [ "$KSU_COMMIT" != "latest" ]; then
     git -C "$KSUN_DIR" checkout --detach "$KSU_COMMIT"
   fi
   KSU_RESOLVED_COMMIT="$(git -C "$KSUN_DIR" rev-parse HEAD)"
@@ -380,7 +382,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   SUSFS_DIR="$WORK_DIR/susfs4ksu"
   rm -rf "$SUSFS_DIR"
   retry git clone --depth=10 -b gki-android16-6.12 https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
-  if [ -n "$SUSFS_COMMIT" ]; then
+  if [ -n "$SUSFS_COMMIT" ] && [ "$SUSFS_COMMIT" != "latest" ]; then
     retry git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_COMMIT"
     git -C "$SUSFS_DIR" checkout --detach "$SUSFS_COMMIT"
   fi
@@ -418,7 +420,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   NOMOUNT_DIR="$WORK_DIR/nomount"
   rm -rf "$NOMOUNT_DIR" "$COMMON/fs/nomount"
   retry git clone https://github.com/maxsteeel/nomount.git "$NOMOUNT_DIR"
-  if [ -n "$NOMOUNT_COMMIT" ]; then
+  if [ -n "$NOMOUNT_COMMIT" ] && [ "$NOMOUNT_COMMIT" != "latest" ]; then
     git -C "$NOMOUNT_DIR" checkout --detach "$NOMOUNT_COMMIT"
   fi
   NOMOUNT_RESOLVED_COMMIT="$(git -C "$NOMOUNT_DIR" rev-parse HEAD)"
@@ -452,6 +454,8 @@ PY
   fi
 
   # 7e. Stealth hardening: silence NoMount/SUSFS boot dmesg + hide NoMount symbols in kallsyms
+  # Security, memory-safety & concurrency hardening (NoMount TOCTOU/keyctl, SUSFS fsnotify leak, KSUN uts_sem/klog)
+  python3 "$REPO_ROOT/patches/harden_kernel.py" "$COMMON" "$KSUN_DIR"
   python3 "$REPO_ROOT/patches/harden_stealth.py" "$COMMON"
 
   # Remove patch file before git commit & verify zero rejects
@@ -469,6 +473,12 @@ PY
     --dest "$FRAG_FILE" \
     --label ksun-susfs
 fi
+
+# Prune any undeclared fragment symbols once all patches/subsystems have landed
+(
+  cd "$COMMON"
+  python3 "$REPO_ROOT/patches/append_fragment.py" --prune --dest "$FRAG_FILE"
+)
 
 # ---------------------------------------------------------------------------
 # 8. Optional kernel branding (default empty = exact stock KMI version string)
@@ -510,15 +520,20 @@ if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
   EFFECTIVE_SCM_SUFFIX="$STOCK_SCM_SUFFIX"
   [ -n "$BRAND_NAME" ] && EFFECTIVE_SCM_SUFFIX=""
   python3 - build/kernel/kleaf/impl/stamp.bzl "$EFFECTIVE_SCM_SUFFIX" "$SOURCE_DATE_EPOCH" <<'PY'
-import sys
+import re, sys
 path, scm_suffix, epoch = sys.argv[1], sys.argv[2], sys.argv[3]
 src = open(path, "r", encoding="utf-8").read()
-if "echo '-maybe-dirty'" not in src:
-    raise SystemExit(f"ERROR: expected echo '-maybe-dirty' not found in {path}")
-src = src.replace("echo '-maybe-dirty'", f"echo '{scm_suffix}'")
-if "export SOURCE_DATE_EPOCH=0" not in src:
-    raise SystemExit(f"ERROR: expected export SOURCE_DATE_EPOCH=0 not found in {path}")
-src = src.replace("export SOURCE_DATE_EPOCH=0", f"export SOURCE_DATE_EPOCH={epoch}")
+if "# NX809J_STAMP_PATCHED" in src:
+    src = re.sub(r"echo '[^']*' # NX809J_SCM", f"echo '{scm_suffix}' # NX809J_SCM", src)
+    src = re.sub(r"export SOURCE_DATE_EPOCH=[0-9]+ # NX809J_EPOCH", f"export SOURCE_DATE_EPOCH={epoch} # NX809J_EPOCH", src)
+else:
+    if "echo '-maybe-dirty'" not in src:
+        raise SystemExit(f"ERROR: expected echo '-maybe-dirty' not found in {path}")
+    src = src.replace("echo '-maybe-dirty'", f"echo '{scm_suffix}' # NX809J_SCM")
+    if "export SOURCE_DATE_EPOCH=0" not in src:
+        raise SystemExit(f"ERROR: expected export SOURCE_DATE_EPOCH=0 not found in {path}")
+    src = src.replace("export SOURCE_DATE_EPOCH=0", f"export SOURCE_DATE_EPOCH={epoch} # NX809J_EPOCH")
+    src = "# NX809J_STAMP_PATCHED\n" + src
 open(path, "w", encoding="utf-8").write(src)
 print(f"[+] Patched {path}: scm_suffix='{scm_suffix}', SOURCE_DATE_EPOCH={epoch}")
 PY

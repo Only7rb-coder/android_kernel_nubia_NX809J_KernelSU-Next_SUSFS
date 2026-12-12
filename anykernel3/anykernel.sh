@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=NX809J Android 16 GKI 6.12 (KernelSU-Next + SUSFS)
+kernel.string=NX809J Android 16 GKI 6.12 (KernelSU-Next + SUSFS + NoMount)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -69,7 +69,10 @@ esac
 
 # Check KMI generation parity (e.g. android16-5 vs android16-7)
 running_kmi="$(printf '%s' "$running_kver" | sed -n 's/.*-\(android16-[0-9][0-9]*\).*/\1/p')"
-target_kmi="$(grep -ao 'Linux version 6\.12\.[0-9]*-android16-[0-9]*' "$AKHOME/Image" 2>/dev/null | head -n1 | sed -n 's/.*-\(android16-[0-9][0-9]*\).*/\1/p' || true)"
+target_kmi="$(strings "$AKHOME/Image" 2>/dev/null | sed -n 's/^Linux version 6\.12\.[0-9]*-\(android16-[0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+if [ -z "$target_kmi" ]; then
+  target_kmi="$(grep -ao 'Linux version 6\.12\.[0-9]*-android16-[0-9]*' "$AKHOME/Image" 2>/dev/null | head -n1 | sed -n 's/.*-\(android16-[0-9][0-9]*\).*/\1/p' || true)"
+fi
 if [ -n "$running_kmi" ] && [ -n "$target_kmi" ] && [ "$running_kmi" != "$target_kmi" ]; then
   ui_print "  WARNING  : Running KMI ($running_kmi) != Image KMI ($target_kmi)!"
   ui_print "             Stock vendor .ko modules require matching KMI generation."

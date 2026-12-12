@@ -68,7 +68,11 @@ cp "$IMAGE_PATH" "$WORK/ak3/Image"
   else
     echo "Root     : None (Vanilla GKI)"
   fi
-  echo "Built    : $(date -u '+%Y-%m-%d %H:%M UTC')"
+  if [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    echo "Built    : $(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M UTC')"
+  else
+    echo "Built    : $(LC_ALL=C date -u '+%Y-%m-%d %H:%M UTC')"
+  fi
 } > "$WORK/ak3/build_info.txt"
 
 chmod 0755 "$WORK/ak3/anykernel.sh" "$WORK/ak3/META-INF/com/google/android/update-binary"
@@ -126,7 +130,9 @@ fi
 echo "[*] Generating SHA256SUMS.txt"
 (
   cd "$OUT_DIR"
-  sha256sum "$ZIP_NAME" "$IMG_GZ_NAME" $( [ -f "$BOOT_IMG_NAME" ] && echo "$BOOT_IMG_NAME" ) > SHA256SUMS.txt
+  SUM_FILES=("$ZIP_NAME" "$IMG_GZ_NAME")
+  [ -f "$BOOT_IMG_NAME" ] && SUM_FILES+=("$BOOT_IMG_NAME")
+  sha256sum "${SUM_FILES[@]}" > SHA256SUMS.txt
   cat SHA256SUMS.txt
 )
 
