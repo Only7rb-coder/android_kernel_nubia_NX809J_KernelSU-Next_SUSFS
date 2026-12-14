@@ -29,9 +29,9 @@ BUILD_BOOT_IMG="true"
 SPOOF_CONFIG_GZ="true"
 SKIP_SYNC="false"
 # Audited reproducible defaults (pass 'latest' to track upstream HEAD)
-KSU_COMMIT="1751afeabd88ff811e0ab0f32e475e1dff342a82"
+KSU_COMMIT="6f53fa665f1cc6f1fef4306c9c1d502cc7931f4b"
 KSU_UAPI_VERSION="5"            # 5 = matches official released KernelSU-Next Manager v3.4.2 / v3.4.2-spoofed; use 'upstream' for dev UAPI
-SUSFS_COMMIT="13815a70fb2f25e01783d4dccf5aa031e9facdbc"
+SUSFS_COMMIT="d76cbfa9b467183868bccb0dc7e202e6eefb4327"
 NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
 
 usage() {
@@ -48,7 +48,6 @@ Options:
   --out-dir <path>              Output artifacts directory (default: ./dist)
   --build-boot-img <true|false> Also pack GKI v4 boot.img alongside AnyKernel3 ZIP (default: true)
   --spoof-config-gz <true|false> Spoof /proc/config.gz with clean stock GKI config (default: true)
-  --ksu-commit <sha>            Pin specific KernelSU-Next (dev-susfs) commit (default: latest)
   --ksu-commit <sha|latest>     Pin KernelSU-Next (dev-susfs) commit (default: audited pin; 'latest' = HEAD)
   --ksu-uapi-version <N|upstream> KernelSU-Next UAPI version to advertise (default: 5 for v3.4.2 manager)
   --susfs-commit <sha|latest>   Pin susfs4ksu (gki-android16-6.12) commit (default: audited pin; 'latest' = HEAD)

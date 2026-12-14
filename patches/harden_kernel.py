@@ -166,23 +166,30 @@ def patch_susfs_fsnotify_leak(common_dir: str) -> None:
         print("[*] SUSFS fsnotify lifetime fix already applied")
         return
 
-    old_cleanup = """\tgrp = xchg(&g, NULL);
+    if "xchg(&susfs_fsnotify_group, NULL)" in src:
+        grp_var = "susfs_fsnotify_group"
+        watch_var = "susfs_watch_dir_data_media_0"
+    else:
+        grp_var = "g"
+        watch_var = "g_watch"
+
+    old_cleanup = f"""\tgrp = xchg(&{grp_var}, NULL);
 \tif (grp)
 \t\tfsnotify_destroy_group(grp);"""
 
-    new_cleanup = """\t/* NX809J_AUDIT_SUSFS_FSNOTIFY_FIXED */
-\t{
-\t\tstruct fsnotify_mark *mark = xchg(&g_watch.mark, NULL);
-\t\tgrp = xchg(&g, NULL);
-\t\tif (grp) {
-\t\t\tif (mark) {
+    new_cleanup = f"""\t/* NX809J_AUDIT_SUSFS_FSNOTIFY_FIXED */
+\t{{
+\t\tstruct fsnotify_mark *mark = xchg(&{watch_var}.mark, NULL);
+\t\tgrp = xchg(&{grp_var}, NULL);
+\t\tif (grp) {{
+\t\t\tif (mark) {{
 \t\t\t\tfsnotify_destroy_mark(mark, grp);
 \t\t\t\tfsnotify_put_mark(mark);
-\t\t\t}
+\t\t\t}}
 \t\t\tfsnotify_wait_marks_destroyed();
 \t\t\tfsnotify_destroy_group(grp);
-\t\t}
-\t}"""
+\t\t}}
+\t}}"""
 
     if old_cleanup not in src:
         raise SystemExit("ERROR: Expected susfs_sdcard_cleanup_fn() block not found in fs/susfs.c")
@@ -206,30 +213,30 @@ static const struct fsnotify_ops fsnotify_ops = {
         raise SystemExit("ERROR: Expected fsnotify_ops definition not found in fs/susfs.c")
     src = src.replace(old_ops, new_ops, 1)
 
-    old_mon = """\tif (IS_ERR(g)) {
-\t\treturn PTR_ERR(g);
-\t}
+    old_mon = f"""\tif (IS_ERR({grp_var})) {{
+\t\treturn PTR_ERR({grp_var});
+\t}}
 
-\tret = watch_one_dir(&g_watch);
+\tret = watch_one_dir(&{watch_var});
 
 \tSUSFS_LOGI("ret: %d\\n", ret);
 
 \treturn 0;"""
 
-    new_mon = """\tif (IS_ERR(g)) {
-\t\tint err = PTR_ERR(g);
-\t\tg = NULL;
+    new_mon = f"""\tif (IS_ERR({grp_var})) {{
+\t\tint err = PTR_ERR({grp_var});
+\t\t{grp_var} = NULL;
 \t\treturn err;
-\t}
+\t}}
 
-\tret = watch_one_dir(&g_watch);
-\tif (ret) {
-\t\tstruct fsnotify_group *grp = xchg(&g, NULL);
+\tret = watch_one_dir(&{watch_var});
+\tif (ret) {{
+\t\tstruct fsnotify_group *grp = xchg(&{grp_var}, NULL);
 \t\tif (grp)
 \t\t\tfsnotify_destroy_group(grp);
 \t\tif (static_key_enabled(&susfs_is_sdcard_android_data_not_decrypted))
 \t\t\tstatic_branch_disable(&susfs_is_sdcard_android_data_not_decrypted);
-\t}
+\t}}
 
 \tSUSFS_LOGI("ret: %d\\n", ret);
 
