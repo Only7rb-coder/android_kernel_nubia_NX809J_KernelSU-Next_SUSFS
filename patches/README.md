@@ -11,6 +11,8 @@ Because AOSP `android16-6.12` spans sublevels from `6.12.23` (`2025-06`, stock N
 | `susfs_guard_priority_helpers.py` | Marks `susfs_switch_to_ksu_domain()` / `susfs_restore_creds()` as `__maybe_unused` so Clang `-Werror` (`-Wunused-function`) never fails if `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER` is toggled. |
 | `susfs_fdinfo_fanotify_arity.py` | Widens `fanotify_fdinfo()` to 3 arguments whenever SUSFS widens `show_fdinfo()`. |
 | `fix_selinux_hide.py` | Fixes Clang 19 `-Wpointer-bool-conversion` (`if (fn)` -> `if (fn != NULL)`) and removes incompatible `static` qualifiers in `selinux_hide.c` on 6.12. |
+| `harden_kernel.py` | Applies verified source-audit security, memory-safety, and concurrency fixes: eliminates userspace TOCTOU in NoMount `nm_process_payload()` (v2.3.1 & v2.4.0+), hardens `nm_key_preparse()` to root-only `-ENODEV`, fixes SUSFS `fsnotify_mark` slab leak & teardown, closes KernelSU-Next `uts_sem` races & negative-fd close bug, and gates routine KernelSU `pr_info`/`pr_warn` behind `CONFIG_KSU_DEBUG`. |
+| `harden_stealth.py` | Silences NoMount boot/debug `printk` macros, defaults SUSFS `susfs_is_log_enabled` to `FALSE` (runtime toggle preserved), and extends `scripts/kallsyms.c` hiding to strip NoMount symbols and `susfs_free_mark` (including ThinLTO `.llvm.*` variants). |
 | `append_fragment.py` | Deduplicates and merges Kconfig fragments into `common/nx809j_defconfig.fragment`, verifying that every requested symbol exists in tree Kconfig. |
 | `verify_fragment.py` | Post-build check asserting that every non-`nocheck` `CONFIG_*` entry in the fragment actually landed in the resolved Kleaf `.config`. |
 

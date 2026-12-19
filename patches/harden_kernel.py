@@ -46,8 +46,9 @@ def patch_nomount_security(common_dir: str) -> None:
     if "#include <linux/uaccess.h>" not in src:
         src = src.replace("#include <linux/cred.h>\n", "#include <linux/cred.h>\n#include <linux/slab.h>\n#include <linux/uaccess.h>\n", 1)
 
-    # 1a. Replace get_user_pages_fast + kmap live-page access with safe copy_from_user snapshot
-    old_prolog = """static int nm_process_payload(unsigned long user_addr)
+    # 1a. Replace get_user_pages_fast + kmap/vmap live-page access with safe copy_from_user snapshot.
+    # Supports both audited NoMount v2.3.1 (fixed sizeof(*payload)) and v2.4.0+ (variable size <= NM_MAX_PAYLOAD).
+    old_prolog_v23 = """static int nm_process_payload(unsigned long user_addr)
 {
     struct nm_payload *payload;
     struct page *page;
@@ -65,7 +66,7 @@ def patch_nomount_security(common_dir: str) -> None:
         return -EFAULT;
     }"""
 
-    new_prolog = """/* NX809J_AUDIT_NOMOUNT_HARDENED */
+    new_prolog_v23 = """/* NX809J_AUDIT_NOMOUNT_HARDENED */
 static int nm_process_payload(unsigned long user_addr)
 {
     struct nm_payload *payload;
@@ -88,28 +89,103 @@ static int nm_process_payload(unsigned long user_addr)
         return -EFAULT;
     }"""
 
-    if old_prolog not in src:
-        raise SystemExit("ERROR: Expected nm_process_payload() prologue not found in fs/nomount/nomount.c")
-    src = src.replace(old_prolog, new_prolog, 1)
-
-    old_epilog = """    kunmap(page);
+    old_epilog_v23 = """    kunmap(page);
     set_page_dirty_lock(page);
     put_page(page);
     return 0;
 }"""
 
-    new_epilog = """    copy_ret = copy_to_user((void __user *)user_addr, payload, sizeof(*payload)) ? -EFAULT : 0;
+    new_epilog_v23 = """    copy_ret = copy_to_user((void __user *)user_addr, payload, sizeof(*payload)) ? -EFAULT : 0;
     kfree(payload);
     return copy_ret;
 }"""
 
-    if old_epilog not in src:
-        raise SystemExit("ERROR: Expected nm_process_payload() epilogue not found in fs/nomount/nomount.c")
-    src = src.replace(old_epilog, new_epilog, 1)
+    old_prolog_v24 = """static __no_sanitize_undefined int nm_process_payload(unsigned long user_addr, u32 size)
+{
+    struct nm_payload *payload;
+    struct page *pages_stack[16];
+    struct page **pages = pages_stack;
+    unsigned long pg_off = offset_in_page(user_addr);
+    unsigned int nr_pages;
+    void *kaddr;
+    char *buf_ptr, *buf_end;
+    size_t avail;
+    int pinned, ret = -EFAULT;
+
+    if (!size) size = sizeof(*payload);
+    if (size < sizeof(*payload) || size > NM_MAX_PAYLOAD || pg_off + sizeof(*payload) > PAGE_SIZE)
+        return -EINVAL;
+
+    nr_pages = (pg_off + size + PAGE_SIZE - 1) >> PAGE_SHIFT;
+    if (nr_pages > ARRAY_SIZE(pages_stack) &&
+        !(pages = kmalloc_array(nr_pages, sizeof(*pages), GFP_KERNEL)))
+        return -ENOMEM;
+
+    pinned = get_user_pages_fast(user_addr & PAGE_MASK, nr_pages, FOLL_WRITE, pages);
+    if (pinned != nr_pages) {
+        ret = pinned < 0 ? pinned : -EFAULT;
+        goto out;
+    }
+
+    if (nr_pages == 1) {
+        kaddr = kmap(pages[0]);
+    } else {
+        kaddr = vmap(pages, nr_pages, VM_MAP, PAGE_KERNEL);
+        if (!kaddr) { ret = -ENOMEM; goto out; }
+    }
+
+    payload = (void *)((char *)kaddr + pg_off);
+    if (payload->magic != NM_MAGIC_SIG) goto out_map;"""
+
+    new_prolog_v24 = """/* NX809J_AUDIT_NOMOUNT_HARDENED */
+static __no_sanitize_undefined int nm_process_payload(unsigned long user_addr, u32 size)
+{
+    struct nm_payload *payload;
+    char *buf_ptr, *buf_end;
+    size_t avail;
+    int ret = -EFAULT;
+
+    if (!size) size = sizeof(*payload);
+    if (size < sizeof(*payload) || size > NM_MAX_PAYLOAD)
+        return -EINVAL;
+
+    payload = kvmalloc(size, GFP_KERNEL);
+    if (!payload)
+        return -ENOMEM;
+
+    if (copy_from_user(payload, (const void __user *)user_addr, size)) {
+        kvfree(payload);
+        return -EFAULT;
+    }
+
+    if (payload->magic != NM_MAGIC_SIG) {
+        kvfree(payload);
+        return -EFAULT;
+    }"""
+
+    old_epilog_v24 = """    ret = 0;
+out_map:
+    if (nr_pages == 1) kunmap(pages[0]);
+    else vunmap(kaddr);
+    for (int i = 0; i < pinned; i++) {
+        struct page *head = compound_head(pages[i]);
+        if (i == 0 || head != compound_head(pages[i - 1]))
+            set_page_dirty_lock(head);
+    }
+out:
+    for (int i = 0; i < pinned; i++) put_page(pages[i]);
+    if (pages != pages_stack) kfree(pages);
+    return ret;
+}"""
+
+    new_epilog_v24 = """    ret = copy_to_user((void __user *)user_addr, payload, size) ? -EFAULT : 0;
+    kvfree(payload);
+    return ret;
+}"""
 
     # 1b. Tighten nm_key_preparse: require UID 0 + CAP_SYS_ADMIN, return -ENODEV to non-root,
     # safe unaligned read via memcpy(), and propagate nm_process_payload() errors.
-    old_preparse = """static int nm_key_preparse(struct key_preparsed_payload *prep)
+    old_preparse_v23 = """static int nm_key_preparse(struct key_preparsed_payload *prep)
 {
     unsigned long user_addr = 0;
     if (!capable(CAP_SYS_ADMIN)) return -EPERM;
@@ -120,7 +196,7 @@ static int nm_process_payload(unsigned long user_addr)
     return -ECANCELED;
 }"""
 
-    new_preparse = """static int nm_key_preparse(struct key_preparsed_payload *prep)
+    new_preparse_v23 = """static int nm_key_preparse(struct key_preparsed_payload *prep)
 {
     unsigned long user_addr = 0;
     int err;
@@ -146,9 +222,77 @@ static int nm_process_payload(unsigned long user_addr)
     return err ? err : -ECANCELED;
 }"""
 
-    if old_preparse not in src:
-        raise SystemExit("ERROR: Expected nm_key_preparse() not found in fs/nomount/nomount.c")
-    src = src.replace(old_preparse, new_preparse, 1)
+    old_preparse_v24 = """static int nm_key_preparse(struct key_preparsed_payload *prep)
+{
+    unsigned long user_addr = 0;
+    u32 total_size = 0;
+
+    if (!capable(CAP_SYS_ADMIN)) return -ENODEV;
+    if (prep->datalen == sizeof(struct nm_key_payload)) {
+        struct nm_key_payload kp;
+        memcpy(&kp, prep->data, sizeof(kp));
+        if (unlikely(kp.flags || kp.total_size < sizeof(struct nm_payload))) return -EINVAL;
+        user_addr = kp.user_addr;
+        total_size = kp.total_size;
+    } else if (prep->datalen == 8) user_addr = *(u64 *)prep->data;
+    else if (prep->datalen == 4) user_addr = *(u32 *)prep->data;
+    else return -EINVAL;
+    if (user_addr) nm_process_payload(user_addr, total_size);
+    return -ECANCELED;
+}"""
+
+    new_preparse_v24 = """static int nm_key_preparse(struct key_preparsed_payload *prep)
+{
+    unsigned long user_addr = 0;
+    u32 total_size = 0;
+    int err;
+
+    if (!uid_eq(current_uid(), GLOBAL_ROOT_UID) || !capable(CAP_SYS_ADMIN))
+        return -ENODEV;
+    if (!prep->data)
+        return -EINVAL;
+    if (prep->datalen == sizeof(struct nm_key_payload)) {
+        struct nm_key_payload kp;
+        memcpy(&kp, prep->data, sizeof(kp));
+        if (unlikely(kp.flags || kp.total_size < sizeof(struct nm_payload) || kp.total_size > NM_MAX_PAYLOAD))
+            return -EINVAL;
+        user_addr = (unsigned long)kp.user_addr;
+        total_size = kp.total_size;
+    } else if (prep->datalen == sizeof(u64)) {
+        u64 addr64;
+        memcpy(&addr64, prep->data, sizeof(addr64));
+        user_addr = (unsigned long)addr64;
+    } else if (prep->datalen == sizeof(u32)) {
+        u32 addr32;
+        memcpy(&addr32, prep->data, sizeof(addr32));
+        user_addr = (unsigned long)addr32;
+    } else {
+        return -EINVAL;
+    }
+    if (!user_addr)
+        return -EINVAL;
+    err = nm_process_payload(user_addr, total_size);
+    return err ? err : -ECANCELED;
+}"""
+
+    if old_prolog_v23 in src:
+        src = src.replace(old_prolog_v23, new_prolog_v23, 1)
+        if old_epilog_v23 not in src:
+            raise SystemExit("ERROR: Expected v2.3 nm_process_payload() epilogue not found in fs/nomount/nomount.c")
+        src = src.replace(old_epilog_v23, new_epilog_v23, 1)
+        if old_preparse_v23 not in src:
+            raise SystemExit("ERROR: Expected v2.3 nm_key_preparse() not found in fs/nomount/nomount.c")
+        src = src.replace(old_preparse_v23, new_preparse_v23, 1)
+    elif old_prolog_v24 in src:
+        src = src.replace(old_prolog_v24, new_prolog_v24, 1)
+        if old_epilog_v24 not in src:
+            raise SystemExit("ERROR: Expected v2.4 nm_process_payload() epilogue not found in fs/nomount/nomount.c")
+        src = src.replace(old_epilog_v24, new_epilog_v24, 1)
+        if old_preparse_v24 not in src:
+            raise SystemExit("ERROR: Expected v2.4 nm_key_preparse() not found in fs/nomount/nomount.c")
+        src = src.replace(old_preparse_v24, new_preparse_v24, 1)
+    else:
+        raise SystemExit("ERROR: Expected nm_process_payload() prologue (v2.3 or v2.4) not found in fs/nomount/nomount.c")
 
     with open(nm_c, "w", encoding="utf-8") as fh:
         fh.write(src)
@@ -308,6 +452,31 @@ def patch_ksun_supercall_and_klog(ksun_dir: str) -> None:
             if old_uts not in src:
                 raise SystemExit("ERROR: Expected uts_sem block not found in supercall.c")
             src = src.replace(old_uts, new_uts, 1)
+
+            old_reset = """void ksu_toolkit_uname_reset(void)
+{
+    if (toolkit_orig_release[0] != '\\0') {
+        struct new_utsname *u = utsname();
+        pr_info("ksu: resetting toolkit uname memory to stock\\n");
+        down_write(&uts_sem);
+        strscpy(u->release, toolkit_orig_release, sizeof(u->release));
+        strscpy(u->version, toolkit_orig_version, sizeof(u->version));
+        up_write(&uts_sem);
+    }
+}"""
+            new_reset = """void ksu_toolkit_uname_reset(void)
+{
+    struct new_utsname *u = utsname();
+    down_write(&uts_sem);
+    if (toolkit_orig_release[0] != '\\0') {
+        pr_info("ksu: resetting toolkit uname memory to stock\\n");
+        strscpy(u->release, toolkit_orig_release, sizeof(u->release));
+        strscpy(u->version, toolkit_orig_version, sizeof(u->version));
+    }
+    up_write(&uts_sem);
+}"""
+            if old_reset in src:
+                src = src.replace(old_reset, new_reset, 1)
 
             with open(sc_c, "w", encoding="utf-8") as fh:
                 fh.write(src)

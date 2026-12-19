@@ -85,8 +85,15 @@ def hide_nomount_kallsyms(common_dir: str) -> None:
         if not name.isupper():
             def_names.add(name)
 
-    # Always include core entry points
-    def_names.update({"nomount_init", "nomount_exit", "nm_key_type", "nm_key_preparse", "nm_reclaim_work"})
+    # Always include core entry points and audit-hardening helpers added to fs/susfs.c
+    def_names.update({
+        "nomount_init",
+        "nomount_exit",
+        "nm_key_type",
+        "nm_key_preparse",
+        "nm_reclaim_work",
+        "susfs_free_mark",
+    })
     sorted_names = sorted(def_names)
 
     anchor = "\tif (ksu_susfs_symbol_hide)\n\t\tfor (p = ksu_susfs_prefixes; *p; p++)\n\t\t\tif (!strcmp(name, *p))\n\t\t\t\treturn true;"

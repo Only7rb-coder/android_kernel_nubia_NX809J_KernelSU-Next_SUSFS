@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Append a config fragment to the shared wild fragment, one entry per symbol.
+"""Append a config fragment to the shared NX809J fragment, one entry per symbol.
 
 Every step that wants to contribute kernel options appends to the same file
-(common/wild_defconfig.fragment by default), which the build then applies as a defconfig
+(common/nx809j_defconfig.fragment by default), which the build then applies as a defconfig
 fragment. Doing it through this script instead of `cat >>` means:
 
   * only real config lines land - comments and blank lines are dropped, and anything
@@ -13,7 +13,7 @@ fragment. Doing it through this script instead of `cat >>` means:
     back to the steps that put them there
 
 Usage:
-    append_fragment.py <source-fragment> [--dest common/wild_defconfig.fragment] [--label NAME]
+    append_fragment.py <source-fragment> [--dest common/nx809j_defconfig.fragment] [--label NAME]
 """
 
 import argparse
@@ -135,7 +135,7 @@ def read_symbols(path: str) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", nargs="?", help="fragment to append, or - for stdin")
-    parser.add_argument("--dest", default="common/wild_defconfig.fragment")
+    parser.add_argument("--dest", default="common/nx809j_defconfig.fragment")
     parser.add_argument("--label", default=None, help="name shown in the log")
     parser.add_argument(
         "--prune",
@@ -183,32 +183,31 @@ def main() -> None:
     before = len(symbols)
     added = overridden = skipped = 0
 
-    if True:
-        for line in lines:
-            item = line.strip()
-            if not item or item.startswith("#") and "is not set" not in item:
-                continue
-            match = SYMBOL.match(item)
-            if not match:
-                skipped += 1
-                continue
-            key = match.group(1)
-            # Kleaf's own check (build/kernel/kleaf/impl/config_utils.bzl) greps
-            # .config for the symbol and then blanks the value only for the
-            # '# CONFIG_X is not set' spelling, so a literal 'CONFIG_X=n' can
-            # never match: .config holds the comment form for a bool that is off
-            # and the check compares 'CONFIG_X=n' against ''. Write the form the
-            # checker understands.
-            if item.endswith("=n"):
-                item = f"# {key} is not set"
-            if key in symbols:
-                if symbols[key] != item:
-                    print(f"note: {label} overrides {key}: {symbols[key]} -> {item}")
-                    overridden += 1
-                symbols[key] = item
-            else:
-                symbols[key] = item
-                added += 1
+    for line in lines:
+        item = line.strip()
+        if not item or item.startswith("#") and "is not set" not in item:
+            continue
+        match = SYMBOL.match(item)
+        if not match:
+            skipped += 1
+            continue
+        key = match.group(1)
+        # Kleaf's own check (build/kernel/kleaf/impl/config_utils.bzl) greps
+        # .config for the symbol and then blanks the value only for the
+        # '# CONFIG_X is not set' spelling, so a literal 'CONFIG_X=n' can
+        # never match: .config holds the comment form for a bool that is off
+        # and the check compares 'CONFIG_X=n' against ''. Write the form the
+        # checker understands.
+        if item.endswith("=n"):
+            item = f"# {key} is not set"
+        if key in symbols:
+            if symbols[key] != item:
+                print(f"note: {label} overrides {key}: {symbols[key]} -> {item}")
+                overridden += 1
+            symbols[key] = item
+        else:
+            symbols[key] = item
+            added += 1
 
     with open(args.dest, "w", encoding="utf-8") as fh:
         fh.write("\n".join(symbols.values()) + "\n")

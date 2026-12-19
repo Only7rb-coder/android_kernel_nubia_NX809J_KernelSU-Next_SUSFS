@@ -29,9 +29,9 @@ BUILD_BOOT_IMG="true"
 SPOOF_CONFIG_GZ="true"
 SKIP_SYNC="false"
 # Audited reproducible defaults (pass 'latest' to track upstream HEAD)
-KSU_COMMIT="6f53fa665f1cc6f1fef4306c9c1d502cc7931f4b"
+KSU_COMMIT="ca03c0f9b08dbf74694f3f5480bb39c9df3c43f2"
 KSU_UAPI_VERSION="5"            # 5 = matches official released KernelSU-Next Manager v3.4.2 / v3.4.2-spoofed; use 'upstream' for dev UAPI
-SUSFS_COMMIT="d76cbfa9b467183868bccb0dc7e202e6eefb4327"
+SUSFS_COMMIT="89d77f3575e626ee6ad9f820de5b8ee24ca87951"
 NOMOUNT_COMMIT="6849f00a342b80338fb4398765f75f014dbcd557"
 
 usage() {
@@ -105,10 +105,6 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 KERNEL_WS="$WORK_DIR/kernel"
 mkdir -p "$KERNEL_WS" "$WORK_DIR/bin"
 export PATH="$WORK_DIR/bin:$PATH"
-
-# Ensure git identity exists for Kleaf clean-commit step
-git config --global user.name >/dev/null 2>&1 || git config --global user.name "nx809j-builder"
-git config --global user.email >/dev/null 2>&1 || git config --global user.email "builder@users.noreply.github.com"
 
 # ---------------------------------------------------------------------------
 # 1. Install Google git-repo if missing
@@ -191,6 +187,18 @@ fi
 
 COMMON="$KERNEL_WS/common"
 [ -d "$COMMON" ] || { echo "ERROR: $COMMON missing after sync" >&2; exit 1; }
+
+# Make --skip-sync idempotent across repeated local builds or variant switches
+if [ "$SKIP_SYNC" = "true" ]; then
+  LAST_SUBJ="$(git -C "$COMMON" log -1 --pretty=%s 2>/dev/null || true)"
+  if [[ "$LAST_SUBJ" == "NX809J: Integrate "* ]]; then
+    echo "[*] --skip-sync: resetting prior '${LAST_SUBJ}' commit for clean re-integration"
+    git -C "$COMMON" reset --hard HEAD~1
+    git -C "$COMMON" clean -fd
+  else
+    git -C "$COMMON" checkout -- . 2>/dev/null || true
+  fi
+fi
 
 # Extract kernel version & KMI generation from synced tree
 K_VER="$(awk '/^VERSION =/{print $3; exit}' "$COMMON/Makefile")"
@@ -320,6 +328,10 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   rm -rf "$KSUN_DIR" "$COMMON/drivers/kernelsu"
   retry git clone https://github.com/pershoot/KernelSU-Next.git -b dev-susfs "$KSUN_DIR"
   if [ -n "$KSU_COMMIT" ] && [ "$KSU_COMMIT" != "latest" ]; then
+    if ! git -C "$KSUN_DIR" cat-file -e "${KSU_COMMIT}^{commit}" 2>/dev/null; then
+      echo "[*] Fetching pinned KernelSU-Next commit ${KSU_COMMIT} explicitly..."
+      retry git -C "$KSUN_DIR" fetch origin "$KSU_COMMIT"
+    fi
     git -C "$KSUN_DIR" checkout --detach "$KSU_COMMIT"
   fi
   KSU_RESOLVED_COMMIT="$(git -C "$KSUN_DIR" rev-parse HEAD)"
@@ -341,8 +353,8 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
       echo "# NX809J CI: deterministic KSU_VERSION"
       echo "KSU_VERSION := ${KSU_VERSION}"
       echo "KSU_VERSION_FALLBACK := ${KSU_VERSION}"
-      echo "KSU_VERSION_TAG := \"${KSU_TAG}\""
-      echo "KSU_VERSION_TAG_FALLBACK := \"${KSU_TAG}\""
+      echo "KSU_VERSION_TAG := ${KSU_TAG}"
+      echo "KSU_VERSION_TAG_FALLBACK := ${KSU_TAG}"
     } >> "$KBUILD"
   fi
 
@@ -420,6 +432,10 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   rm -rf "$NOMOUNT_DIR" "$COMMON/fs/nomount"
   retry git clone https://github.com/maxsteeel/nomount.git "$NOMOUNT_DIR"
   if [ -n "$NOMOUNT_COMMIT" ] && [ "$NOMOUNT_COMMIT" != "latest" ]; then
+    if ! git -C "$NOMOUNT_DIR" cat-file -e "${NOMOUNT_COMMIT}^{commit}" 2>/dev/null; then
+      echo "[*] Fetching pinned NoMount commit ${NOMOUNT_COMMIT} explicitly..."
+      retry git -C "$NOMOUNT_DIR" fetch origin "$NOMOUNT_COMMIT"
+    fi
     git -C "$NOMOUNT_DIR" checkout --detach "$NOMOUNT_COMMIT"
   fi
   NOMOUNT_RESOLVED_COMMIT="$(git -C "$NOMOUNT_DIR" rev-parse HEAD)"

@@ -33,7 +33,7 @@ Community reverse-engineering in [`Coding-BR/android_kernel_nubia_sm8850_qwjujub
 
 Under Android 16 GKI 2.0, **every device-specific driver** (display 60–144 Hz & TE, touch, Wi-Fi, Bluetooth, camera, PMIC/charging, Goodix UDFPS fingerprint, audio, sensors, SCMI/ADSP/keymint) lives in stock signed/vendor `.ko` modules inside `vendor_boot` / `vendor_dlkm` / `system_dlkm`, bound to `boot`'s GKI `Image` solely through the **KMI (Kernel Module Interface)** symbol table and CRCs.
 
-By compiling Google's exact `android16-6.12` GKI kernel via **Kleaf** and enforcing our **ABI Gate** (`scripts/abi_gate.sh` — 0 CRC mismatches against `android/abi_gki_aarch64.stg`, 0 KMI symbol list violations), all stock vendor `.ko` modules load untouched without CFI hacks, symbol shims, or SCMI regressions.
+By compiling Google's exact `android16-6.12` GKI kernel via **Kleaf** and enforcing our **ABI Gate** (`scripts/abi_gate.sh` — 0 missing symbols and 0 CRC mismatches against `common/gki/aarch64/abi.stg`, 0 KMI symbol list violations), all stock vendor `.ko` modules load untouched without CFI hacks, symbol shims, or SCMI regressions.
 
 ---
 
@@ -62,7 +62,10 @@ If ZTE resolves the GPLv2 compliance notice or if you are experimenting with a l
    python3 patches/susfs_guard_priority_helpers.py kernel_platform/common/fs/susfs.c
    python3 patches/susfs_restore_context.py susfs4ksu/kernel_patches/50_add_susfs_in_gki-android16-6.12.patch kernel_platform/common
    python3 patches/apply_susfs_compat.py kernel_platform/common susfs4ksu/kernel_patches/50_add_susfs_in_gki-android16-6.12.patch
+   python3 patches/susfs_fdinfo_fanotify_arity.py kernel_platform/common
    python3 patches/fix_selinux_hide.py kernel_platform
+   python3 patches/harden_kernel.py kernel_platform/common KernelSU-Next
+   python3 patches/harden_stealth.py kernel_platform/common
    ```
 3. **Merge Kconfig:**
    ```bash

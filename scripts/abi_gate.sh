@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Strict GKI KMI / ABI verification gate for NX809J android16-6.12 builds.
 # Compares every exported symbol CRC in Module.symvers against the in-tree
-# stock android/abi_gki_aarch64.stg and verifies Kleaf's KMI symbol list check.
+# stock gki/aarch64/abi.stg (or legacy android/abi_gki_aarch64.stg) and verifies
+# Kleaf's KMI symbol list check.
 set -euo pipefail
 
 KERNEL_WS="${1:?usage: abi_gate.sh <kernel_workspace> <report_dir>}"
@@ -54,6 +55,17 @@ awk '
   | perl -F'\t' -lane 'printf "%s\t0x%08x\n", $F[0], hex($F[1]) if @F >= 2' \
   | LC_ALL=C sort -u > "$TMP_DIR/stock.tsv"
 
+ours_count="$(wc -l < "$TMP_DIR/ours.tsv" | tr -d ' ')"
+stock_count="$(wc -l < "$TMP_DIR/stock.tsv" | tr -d ' ')"
+if [ "$stock_count" -eq 0 ]; then
+  echo "ERROR: Parsed 0 KMI symbols from stock ABI file ($STG) — refusing fail-open pass." >&2
+  exit 1
+fi
+if [ "$ours_count" -eq 0 ]; then
+  echo "ERROR: Parsed 0 exported symbols from built Module.symvers ($SYMVERS) — refusing fail-open pass." >&2
+  exit 1
+fi
+
 LC_ALL=C join -t $'\t' -1 1 -2 1 "$TMP_DIR/ours.tsv" "$TMP_DIR/stock.tsv" > "$TMP_DIR/joined.tsv"
 compared="$(wc -l < "$TMP_DIR/joined.tsv" | tr -d ' ')"
 awk -F'\t' '$2 != $3' "$TMP_DIR/joined.tsv" > "$TMP_DIR/drift.tsv"
@@ -86,8 +98,8 @@ missing="$(wc -l < "$TMP_DIR/missing.txt" | tr -d ' ')"
 
 cat "$REPORT_DIR/abi-gate.txt"
 
-if [ "$drifted" -gt 0 ] || [ "$missing" -gt 0 ]; then
-  echo "ERROR: ABI failure detected ($drifted CRC mismatch(es), $missing missing symbol(s))! Refusing to ship KMI-broken kernel." >&2
+if [ "$compared" -eq 0 ] || [ "$drifted" -gt 0 ] || [ "$missing" -gt 0 ]; then
+  echo "ERROR: ABI failure detected ($compared checked, $drifted CRC mismatch(es), $missing missing symbol(s))! Refusing to ship KMI-broken kernel." >&2
   exit 1
 fi
 

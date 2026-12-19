@@ -23,8 +23,8 @@ The repository is a clean GKI 2.0 Kleaf build orchestrator rather than a monolit
 | SUSFS | `simonpunk/susfs4ksu` (`gki-android16-6.12`) | `13815a70fb2f25e01783d4dccf5aa031e9facdbc` + coexistence commits `6387756d`, `161c058f` | `v2.4.0` VFS/procfs path, kstat, and mount hooks |
 | NoMount | `maxsteeel/nomount` (`master`) | `6849f00a342b80338fb4398765f75f014dbcd557` | `v2.3.1` built-in VFS path redirection (`CONFIG_NOMOUNT=y`) |
 | Build orchestrator | `scripts/build_gki.sh` | Repo `main` | Repo sync, patch orchestration, Kleaf `--config=fast` ThinLTO build |
-| Patch & hardening layer | `patches/harden_kernel.py`, `patches/harden_stealth.py`, `patches/append_fragment.py`, `patches/verify_fragment.py`, `patches/sync_nomount_rules.py` | Repo `main` | Deterministic source hardening, Kconfig fragment merge/prune/verify |
-| ABI gate & packaging | `scripts/abi_gate.sh`, `scripts/pack_anykernel3.sh`, `scripts/pack_bootimg.sh`, `anykernel3/` | Repo `main` | `abi.stg` vs `Module.symvers` check, AnyKernel3 ZIP, GKI v4 AVB `boot.img` |
+| Patch & hardening layer | `patches/harden_kernel.py`, `patches/harden_stealth.py`, `patches/append_fragment.py`, `patches/verify_fragment.py`, `patches/apply_susfs_compat.py`, `patches/fix_selinux_hide.py` | Repo `main` | Deterministic source hardening, SUSFS sublevel compat, Kconfig fragment merge/prune/verify |
+| ABI gate & packaging | `scripts/abi_gate.sh`, `scripts/pack_anykernel3.sh`, `scripts/mkbootimg_v4.py`, `anykernel3/` | Repo `main` | `abi.stg` vs `Module.symvers` check, AnyKernel3 ZIP, GKI v4 AVB `boot.img` |
 | CI workflow | `.github/workflows/build.yml` | Repo `main` | GitHub Actions build matrix and Release publisher |
 
 ### Repository-level defects identified before hardening
@@ -226,3 +226,16 @@ GitHub Release: `https://github.com/Only7rb-coder/android_kernel_nubia_NX809J_Ke
 1. **Upstream SEC-01..SEC-04 fixes**: Submit the NoMount TOCTOU/keyctl fix (`nm_process_payload` / `nm_key_preparse`), SUSFS `fsnotify_mark` teardown fix, and KernelSU-Next `uts_sem` fix upstream so `patches/harden_kernel.py` shrinks over time.
 2. **Add host unit tests for patch scripts**: Add a lightweight CI job running `pytest` on `patches/harden_kernel.py` and `scripts/abi_gate.sh` (synthetic missing-symbol and CRC-drift fixtures) on every PR without waiting 15 minutes for a full Kleaf build.
 3. **Device-measured tuning only**: After confirming `v1.2.0` stability on physical `NX809J`, collect real `perf`/`simpleperf`, `systrace`, and `dumpsys batterystats` baselines before considering any scheduler, ZRAM, or TCP congestion control change.
+
+---
+
+## Follow-Up Audit Addendum (Post-`v1.3.0-6.12.97`)
+
+A comprehensive repository re-audit verified live patch compatibility across AOSP `6.12.23` (`2025-06_r8`), `6.12.97` (`2026-12`), and `6.12.122` (`lts`) and resolved six additional defects:
+
+1. **Broken `KSU_COMMIT` checkout after upstream `dev-susfs` rebase (`scripts/build_gki.sh`)**: Bumped audited pins to `KernelSU-Next` `ca03c0f9b08d` (`dev` base `637c18ba359e`, `KSU_VERSION=33767`, `v3.4.2`) and `susfs4ksu` `89d77f3575e6`, and added explicit `git fetch origin "$COMMIT"` fallback when a pinned SHA is absent from the cloned branch tip (for both KSUN and NoMount).
+2. **`KSU_VERSION_TAG` double-quoting & `--skip-sync` idempotency (`scripts/build_gki.sh`)**: Removed redundant quotes around `KSU_VERSION_TAG` in `kernel/Kbuild`, removed duplicate `git config --global` lines, and made `--skip-sync` cleanly reset prior `NX809J: Integrate *` commits before re-applying patches.
+3. **ABI gate fail-open on empty `.stg` parse (`scripts/abi_gate.sh`)**: Added explicit non-zero symbol count assertions (`stock_count > 0`, `ours_count > 0`, `compared > 0`) so a malformed `.stg` can never produce a false `PASSED (0 symbols verified)`.
+4. **Remaining SEC-04 race & NoMount v2.4.0 compatibility (`patches/harden_kernel.py`)**: Extended `uts_sem` locking to `ksu_toolkit_uname_reset()` and added dual-version hardening for NoMount v2.4.0+ (`nm_process_payload(user_addr, size)` via `kvmalloc`/`kvfree` + `struct nm_key_payload`) when `--nomount-commit latest` is used.
+5. **`susfs_free_mark` kallsyms leak (`patches/harden_stealth.py`)**: Added `susfs_free_mark` (introduced by `harden_kernel.py` in `fs/susfs.c`) to the `scripts/kallsyms.c` hidden symbol list.
+6. **Fragment verification, Vanilla AK3 banner, CI tag inference & docs**: Removed `# nocheck` on `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y`, fixed `pack_anykernel3.sh` Vanilla `kernel.string`, inferred `os_patch_level` from pushed `v*-6.12.*` tags and removed remaining `${{ ... }}` shell interpolations in `.github/workflows/build.yml`, and aligned `gki/aarch64/abi.stg` paths and attributions across docs.

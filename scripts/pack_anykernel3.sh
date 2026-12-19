@@ -57,6 +57,10 @@ BOOT_IMG_NAME="boot_NX809J_Android16_${KERNEL_FULL_VER}_${TAG_SUFFIX}.img"
 # 1. Stage AnyKernel3 directory
 cp -a "$REPO_ROOT/anykernel3/." "$WORK/ak3/"
 cp "$IMAGE_PATH" "$WORK/ak3/Image"
+if [ "$VARIANT" = "vanilla" ]; then
+  sed -i 's|^kernel\.string=.*|kernel.string=NX809J Android 16 GKI 6.12 (Vanilla GKI)|' "$WORK/ak3/anykernel.sh"
+  sed -i 's|Done! Reboot system and open KernelSU-Next Manager\.|Done! Reboot system (Vanilla GKI 6.12 installed).|' "$WORK/ak3/anykernel.sh"
+fi
 
 {
   echo "Kernel   : ${KERNEL_FULL_VER}-android16 (${OS_PATCH_LEVEL}, 4K GKI)"

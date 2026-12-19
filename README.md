@@ -2,7 +2,7 @@
 
 Production-ready **Android 16 GKI 2.0 (`6.12.x`)** custom kernel builder and automated CI release pipeline for the **Nubia RedMagic 11 Pro** (`NX809J`, codenames `canoe` / `qwjujube`, Qualcomm Snapdragon 8 Elite Gen 5 / `SM8850`).
 
-Integrates the latest **KernelSU-Next** (Built-in GKI2 / Inline Hooks / Magic Mount, SELinux context `u:r:ksu:s0`) and **SUSFS v2.4.0+** (`simonpunk/susfs4ksu` `gki-android16-6.12`, including the `ksu_handle_execveat_init()` cred leak fix and updated symbol-hiding table) while enforcing a **strict zero-drift KMI/ABI gate** so every stock Qualcomm/ZTE vendor `.ko` module loads cleanly with zero hardware regressions.
+Integrates **KernelSU-Next** (Built-in GKI2 / Inline Hooks / Magic Mount, UAPI `v5` parity with official Manager `v3.4.2`, SELinux context `u:r:ksu:s0`), **SUSFS v2.4.0+** (`simonpunk/susfs4ksu` `gki-android16-6.12`, including the `ksu_handle_execveat_init()` cred leak fix and updated symbol-hiding table), and **NoMount** (built-in `CONFIG_NOMOUNT=y` VFS path redirection) while enforcing a **strict zero-drift KMI/ABI gate** so every stock Qualcomm/ZTE vendor `.ko` module loads cleanly with zero hardware regressions.
 
 ---
 
@@ -19,6 +19,8 @@ Integrates the latest **KernelSU-Next** (Built-in GKI2 / Inline Hooks / Magic Mo
 | **Build System / Toolchain** | Google **Kleaf** (`--config=fast` / **ThinLTO**), AOSP Clang 19 (`r536225`) + Rust 1.82 |
 | **Root Implementation** | **KernelSU-Next** (`dev-susfs` tracking upstream `KernelSU-Next/KernelSU-Next` `dev`) |
 | **Root Hiding** | **SUSFS v2.4.0+** (`gki-android16-6.12`, Inline Hooks + Magic Mount) |
+| **VFS Redirection** | **NoMount** (`maxsteeel/nomount`, built-in `CONFIG_NOMOUNT=y`, silent dmesg + hidden kallsyms) |
+| **Early-Boot Hardening** | `CONFIG_SECURITY_DMESG_RESTRICT=y`, `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y` (zero KMI impact) |
 | **Config Spoofing** | `/proc/config.gz` spoofed with clean stock NX809J/GKI config |
 | **Compatible ROMs** | Stock **RedMagicOS 11 (Android 16)**, **LineageOS 23.2**, **Evolution X**, and other Android 16 ROMs sharing GKI 6.12 |
 
@@ -37,7 +39,7 @@ vendor_dlkm / system_dlkm -> Signed Qualcomm + ZTE vendor kernel modules (untouc
 
 Official ZTE kernel sources published at **<https://opensource.ztedevices.com/>** (the `NX809J` Android 16 `6.12.23` tarball) are **incomplete and unbuildable** as a full device tree — missing `canoe.fragment`, Qualcomm WLAN drivers, and proprietary ZTE kernel modules (charger policy, power supply extensions, RGB/fan LED, touch/camera glue). Full non-GKI rebuilds (documented in [`Coding-BR/android_kernel_nubia_sm8850_qwjujube`](https://github.com/Coding-BR/android_kernel_nubia_sm8850_qwjujube)) currently hit an **SCMI timeout (`arm-scmi.1.auto`)** that prevents ADSP/keymint/vold from decrypting `/data` (FBE).
 
-Because Android 16 enforces GKI 2.0 separation, compiling Google's exact `android16-6.12` GKI kernel via Kleaf and verifying **0 symbol CRC mismatches** against `android/abi_gki_aarch64.stg` (`scripts/abi_gate.sh`) allows **100% of stock vendor modules** to load unmodified — preserving:
+Because Android 16 enforces GKI 2.0 separation, compiling Google's exact `android16-6.12` GKI kernel via Kleaf and verifying **0 missing symbols and 0 symbol CRC mismatches** against `common/gki/aarch64/abi.stg` (`scripts/abi_gate.sh`) allows **100% of stock vendor modules** to load unmodified — preserving:
 
 - Boot & FBE `/data` decryption (`keymint` / `vold` / SCMI / ADSP)
 - Display `60–144 Hz`, HDR, and TE sync
@@ -51,10 +53,11 @@ For details on the ZTE GPLv2 missing-files analysis and how to apply our KernelS
 
 ---
 
-## Enabled KernelSU-Next & SUSFS Features
+## Enabled KernelSU-Next, SUSFS & NoMount Features
 
-- **KernelSU-Next Built-in GKI2:** `CONFIG_KSU=y`, official KernelSU-Next Manager signature pre-authorized, deterministic `KSU_VERSION` matching upstream `dev`, root SELinux domain `u:r:ksu:s0`.
+- **KernelSU-Next Built-in GKI2:** `CONFIG_KSU=y`, official KernelSU-Next Manager signature pre-authorized, deterministic `KSU_VERSION` matching upstream `dev`, default UAPI `v5` parity for official released Manager `v3.4.2` (configurable via `--ksu-uapi-version`), root SELinux domain `u:r:ksu:s0`.
 - **Magic Mount & OverlayFS:** `CONFIG_OVERLAY_FS=y`, `CONFIG_TMPFS_XATTR=y`, `CONFIG_TMPFS_POSIX_ACL=y`, `CONFIG_KALLSYMS_ALL=y`.
+- **Built-in NoMount (`CONFIG_NOMOUNT=y`):** In-kernel VFS path redirection without `/proc/mounts` overlay/loop pollution, hardened in `patches/harden_kernel.py` (private kernel payload snapshot eliminating userspace TOCTOU + root-only `-ENODEV` keyctl boundary) and silenced/hidden from dmesg and `/proc/kallsyms` via `patches/harden_stealth.py`.
 - **SUSFS v2.4.0+ Inline Hooks:**
   - `CONFIG_KSU_SUSFS_SUS_PATH` (including `sus_path_uid_filter`)
   - `CONFIG_KSU_SUSFS_SUS_MOUNT` (auto fake `mnt_id` / `mnt_group_id`)
@@ -66,8 +69,9 @@ For details on the ZTE GPLv2 missing-files analysis and how to apply our KernelS
   - `CONFIG_KSU_SUSFS_SUS_MAP`
   - `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER`
   - `CONFIG_KSU_SUSFS_ENABLE_LOG`
-  - Includes upstream `KernelSU: sucompat: Fix cred leak in ksu_handle_execveat_init()` and `/proc/config.gz` stock spoofing.
-- **Zero-Drift ABI Guard:** Intentionally excludes KMI-breaking options (`CONFIG_FANOTIFY`, `CONFIG_NTSYNC` struct-layout shifts) and fails CI immediately if any CRC in `Module.symvers` differs from stock `abi_gki_aarch64.stg`.
+  - Includes upstream `KernelSU: sucompat: Fix cred leak in ksu_handle_execveat_init()`, `fsnotify_mark` lifetime hardening (`patches/harden_kernel.py`), and `/proc/config.gz` stock spoofing.
+- **Zero-Drift ABI Guard:** Intentionally excludes KMI-breaking options (`CONFIG_FANOTIFY`, `CONFIG_NTSYNC` struct-layout shifts) and fails CI immediately if any stock KMI symbol is missing or any CRC in `Module.symvers` differs from `common/gki/aarch64/abi.stg`.
+- **Security & Audit Documentation:** See [`docs/KERNEL_AUDIT_REPORT.md`](docs/KERNEL_AUDIT_REPORT.md) for the full source security audit, KMI verification results, and on-device validation checklist.
 
 ---
 
@@ -156,14 +160,17 @@ The workflow `.github/workflows/build.yml` triggers on:
   - `os_patch_level`: `2025-06` (`6.12.23` baseline), `2025-07` .. `2026-12` (`6.12.97`), or `lts`
   - `variant`: `ksun-susfs`, `vanilla`, or `both`
   - `brand_name`: optional custom version suffix (leave empty for pure stock KMI string)
+  - `ksu_uapi_version`: KernelSU-Next UAPI version (`5` = official Manager `v3.4.2`; `upstream` = dev HEAD)
+  - `ksu_commit`, `susfs_commit`, `nomount_commit`: optional upstream SHA overrides (empty = audited pins; `latest` = upstream HEAD)
   - `build_boot_img`: toggle v4 `boot.img` generation
   - `create_release`: publish directly to GitHub Releases
+  - `release_tag`: optional custom GitHub Release tag (pushed `v*-6.12.<sublevel>` / `v*-<YYYY-MM>` / `v*-lts` tags also infer `os_patch_level` automatically)
 
 ---
 
 ## Troubleshooting & Known Limitations
 
-- **Manager says "Not Installed":** Verify you installed **KernelSU-Next Manager** (not original `tiann/KernelSU` Manager or Magisk). Check `uname -r` and `dmesg | grep -iE 'ksu|susfs'` via ADB.
+- **Manager says "Not Installed" or UAPI mismatch:** Verify you installed **KernelSU-Next Manager v3.4.2+** (not original `tiann/KernelSU` Manager or Magisk) matching the build's `KSU_UAPI_VERSION` (default `5`). Note that production builds intentionally silence routine KernelSU/NoMount `pr_info` logs and default `susfs_is_log_enabled` to `false` (enable runtime SUSFS logs via `ksu_susfs enable_log 1` if debugging).
 - **SUSFS module shows "SUSFS not supported":** Ensure you flashed the **`KSUN_SUSFS`** zip (not `Vanilla`) and use the `ksu_module_susfs` matching **SUSFS v2.4.0** (`gki-android16-6.12` branch).
 - **ROM uses newer `6.12.x` than `6.12.23`:** Check your current `uname -r` first (`adb shell uname -r`). Trigger a `workflow_dispatch` build selecting the matching `os_patch_level` from `config/targets.json`.
 - **Dumper Mode / Crash Dump after unlock:** Almost always caused by missing ZTE Family Toolbox **Option 19**, running **Option 18**, or passing `--disable-verification` to `vbmeta_a`/`vbmeta_b` — not the GKI kernel itself.
@@ -176,6 +183,7 @@ The workflow `.github/workflows/build.yml` triggers on:
 - **[KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)** — Next-generation kernel-based Android root
 - **[pershoot](https://github.com/pershoot/KernelSU-Next)** — Maintained `dev-susfs` inline-hook integration and `susfs4ksu` coexistence patches
 - **[simonpunk (`susfs4ksu`)](https://gitlab.com/simonpunk/susfs4ksu)** — SUSFS v2.4.0+ kernel root-hiding framework
+- **[maxsteeel (`nomount`)](https://github.com/maxsteeel/nomount)** — Built-in VFS path redirection subsystem (`CONFIG_NOMOUNT=y`)
 - **[WildKernels (`GKI_KernelSU_SUSFS` / `OnePlus_KernelSU_SUSFS`)](https://github.com/WildKernels/GKI_KernelSU_SUSFS)** — Kleaf GKI 2.0 workflow, ABI verification gate, and SUSFS sublevel compatibility scripts
 - **[Coding-BR (`android_kernel_nubia_sm8850_qwjujube`)](https://github.com/Coding-BR/android_kernel_nubia_sm8850_qwjujube)** — NX809J reverse-engineering, stock config extraction, and ZTE GPLv2 compliance tracking
 - **[IronShing (`android_device_nubia_NX809J`)](https://github.com/IronShing/android_device_nubia_NX809J)** — NX809J LineageOS 23.2 bring-up and boot partition layout verification
